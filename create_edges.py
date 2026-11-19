@@ -173,7 +173,7 @@ if __name__ == "__main__":
     
     # Params matching
     MIN_PTS = 50
-    MIN_PTS_12 = 20
+    MIN_PTS_12 = 30
     SCALE = 0.2
     OFFSETS_MAX = 4
     OFF_JUMP_MAX = 5
@@ -208,6 +208,7 @@ if __name__ == "__main__":
 
     iso_stems = []
     OFF_JUMP = None # counter, leave it to zero
+    LAST_CHANCE = None
 
     while N_chains is None or N_chains > 1:
 
@@ -262,13 +263,15 @@ if __name__ == "__main__":
                 edges.append((i, j, pi, pj, H))
                 info.append((i, j, len(pi)))
 
-
         # Construct a Graph
         G = csr_matrix((np.ones(len(edges)), ([e[0] for e in edges], [e[1] for e in edges])), 
             shape=(len(stems), len(stems)))
         ncomp, labels = connected_components(G, directed=False)
         sizes = np.bincount(labels)
-        print(f"{len(edges)} links, {(sizes > 1).sum()} connected groups (sizes {sizes[sizes > 1].tolist()}), " f"{(sizes == 1).sum()} isolated images")
+        # print(f"{len(edges)} links, {(sizes > 1).sum()} connected groups (sizes {sizes[sizes > 1].tolist()}), " f"{(sizes == 1).sum()} isolated images")
+
+        if LAST_CHANCE:
+            N_chains = -99.
 
         if OFF_JUMP is None:
             OFF_JUMP = 0
@@ -276,109 +279,45 @@ if __name__ == "__main__":
         else:
             OFF_JUMP += 1
 
-        if OFF_JUMP == OFF_JUMP_MAX:
+        if OFF_JUMP == OFF_JUMP_MAX+1:
             OFF_JUMP = 0
             isol_number +=1
 
             if np.unique(sizes)[isol_number] > ISOL_NUMBER_MAX:
-                print("LAST CHANCE")
-                pdb.set_trace()
+                MIN_PTS = 10
+                OFF_JUMP = 0
+                LAST_CHANCE = True
+                # print("LAST CHANCE")
+                # pdb.set_trace()
+                continue
+                
 
             iso = np.where(sizes[labels] == np.unique(sizes)[isol_number])[0]
             iso_stems += [str(stems[i]) for i in iso]
+
+            print("HERE")
 
         # Get a list of isolated images to skip them
         if len(iso_stems) == 0:
             iso = np.where(sizes[labels] == 1)[0]
             iso_stems = [str(stems[i]) for i in iso]
 
+        if N_chains == -99.:
+            break
         N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
+        print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {np.unique(sizes)[isol_number]}, N_links: {len(edges)}")
 
-        
+
+    edges = sorted(edges, key=lambda e: (e[0], e[1]))
+    info = sorted(info, key=lambda e: (e[0], e[1]))
+    failed = sorted(failed, key=lambda e: (e[0], e[1]))
+    # save for the second pass (overlap_map.py / re-matching)
+    with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed}, fh)
+
+
+    print("DONE")
     pdb.set_trace()
 
-
-
-        # edges = sorted(edges, key=lambda e: (e[0], e[1]))
-        # info = sorted(info, key=lambda e: (e[0], e[1]))
-        # failed = sorted(failed, key=lambda e: (e[0], e[1]))
-        # # save for the second pass (overlap_map.py / re-matching)
-        # with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed}, fh)
-
-
-
-
-        #             if res is None:
-        #                 if (OFFSETS == OFFSETS_MAX or OFFSETS == len(stems_j)) and off != OFFSETS:
-        #                     continue
-                        
-        #                 if (OFFSETS == OFFSETS_MAX or OFFSETS == len(stems_j)) and success == 0:
-        #                     continue
-        #                 break
-
-        #             H, pi, pj = res
-        #             if len(pi) > MAX_PTS:
-        #                 sel = rng.choice(len(pi), MAX_PTS, replace=False)
-        #                 pi, pj = pi[sel], pj[sel]
-
-        #             if plot:
-        #                 plot_homog()
-
-        #             edges.append((int(i_real), int(j_real), pi, pj, H))
-        #             info.append((int(i_real), int(j_real), len(pi)))
-                    
-        #             success +=1
-        #             if success >= OFFSETS:
-        #                 break
-
-        #     # Construct a Graph
-        #     G = csr_matrix((np.ones(len(edges)), ([e[0] for e in edges], [e[1] for e in edges])), shape=(len(stems), len(stems)))
-        #     ncomp, labels = connected_components(G, directed=False)
-
-        #     if ncomp == 0:
-        #         raise ValueError(f"Could not build a continuous chain.")
-
-        #     sizes = np.bincount(labels)
-        #     print(f"{len(edges)} links, {(sizes > 1).sum()} connected groups (sizes {sizes[sizes > 1].tolist()}), " f"{(sizes == 1).sum()} isolated images")
-
-        #     idx = [int(_idx) for _idx in np.where(sizes >= 2)[0] if _idx not in c_treated][0]
-
-        #     if N_chains is None:
-        #         N_chains = ncomp - (sizes == 1).sum()
-        #         N_chains_new = N_chains - 1
-        #     else:
-        #         N_chains_new = ncomp - (sizes == 1).sum()
-
-        #         if N_chains_new >= N_chains:
-
-        #             c_treated.append(idx)
-        #             if np.where(sizes >= 2)[0].tolist() == c_treated:
-        #                 N_chains = -99
-        #             else:
-        #                 idx = [int(_idx) for _idx in np.where(sizes >= 2)[0] if _idx not in c_treated][0]
-        #         else:
-        #             N_chains = N_chains_new
-
-        #     # Check if the graph is continuous
-        #     if N_chains > 1:
-        #         start = max(0, int(np.where(labels == idx)[0][-1]) - LOOKBACK)
-        #         stems_i = stems[start:start + LOOKBACK+2].tolist()
-        #         stems_j = stems[start:start + LOOKBACK + OFFSETS_MAX+2].tolist()
-        #         OFFSETS = OFFSETS_MAX
-
-        # edges = sorted(edges, key=lambda e: (e[0], e[1]))
-        # info = sorted(info, key=lambda e: (e[0], e[1]))
-        # failed = sorted(failed, key=lambda e: (e[0], e[1]))
-        # # save for the second pass (overlap_map.py / re-matching)
-        # with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh:
-        #     pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed}, fh)
-
-
-
-    pdb.set_trace()
-
-print("DONE")
-pdb.set_trace()
 
 
 
