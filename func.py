@@ -19,7 +19,7 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3):
     good = [x for x, y in m if x.distance < ratio * y.distance] # Ratio test
 
     if len(good) < n_min:
-        print(f'\nFailed at the good ratio: {len(good)}')
+        # print(f'\nFailed at the good ratio: {len(good)}')
         return None
 
     pa = a["pts"][[g.queryIdx for g in good]]
@@ -28,7 +28,7 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3):
     H, inl = cv.findHomography(pa, pb, cv.RANSAC, ransacReprojThreshold=thr, maxIters=5000, confidence=0.99)
 
     if H is None or inl.sum() < n_min:
-        print(f'\nFailed at the INLIERS count: {inl.sum()}')
+        # print(f'\nFailed at the INLIERS count: {inl.sum()}')
         return None
 
     return H/H[2,2], pa[inl.ravel().astype(bool)], pb[inl.ravel().astype(bool)]

@@ -6,6 +6,7 @@ from tqdm import tqdm
 import cv2 as cv
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
+import pickle
 
 from func import extract, match_pair
 
@@ -172,8 +173,11 @@ if __name__ == "__main__":
     
     # Params matching
     MIN_PTS = 50
+    MIN_PTS_12 = 20
     SCALE = 0.2
-    OFFSETS_MAX = 3
+    OFFSETS_MAX = 4
+    OFF_JUMP_MAX = 5
+    ISOL_NUMBER_MAX = 10
     THR_PIX = 3
     RATIO = 0.75
     MAX_PTS = 300
@@ -193,7 +197,17 @@ if __name__ == "__main__":
 
 
     # MATCHING
-    edges, info, failed, iso_stems = [], [], [], []
+    if os.path.exists(OUT_DIR_EDGES / "edges.pkl"):
+        with open(OUT_DIR_EDGES / "edges.pkl", "rb") as fh:
+            D = pickle.load(fh)
+        edges = D['edges']
+        info = D['info']
+        failed = D['failed']
+    else:
+        edges, info, failed  = [], [], []
+
+    iso_stems = []
+    OFF_JUMP = None # counter, leave it to zero
 
     while N_chains is None or N_chains > 1:
 
@@ -210,8 +224,14 @@ if __name__ == "__main__":
                 if j >= len(stems):
                     continue
 
-                while stems[j] in iso_stems:
-                    j += 1
+                if stems[j] in iso_stems:
+                    while stems[j] in iso_stems:
+                        j += 1
+                    j += OFF_JUMP
+                    if j >= len(stems):
+                        continue
+                    # print(i, j, stems[i], stems[j])
+                    # pdb.set_trace()
                 
                 if (i, j) in [_info[:2] for _info in info]: continue
                 if (i, j) in failed: continue
@@ -220,14 +240,14 @@ if __name__ == "__main__":
                 B = {"pts":D["pts"], "des":D["des"]}
 
                 if abs(np.diff([i,j])) == 1:
-                    MIN_PTS = 30
+                    MIN_PTS = MIN_PTS_12
                 else:
-                    MIN_PTS = 50
+                    MIN_PTS = MIN_PTS
 
                 res = match_pair(A, B, ratio = RATIO, n_min = MIN_PTS, thr = THR_PIX)
 
                 if res is None:
-                    print(f"{stems[i]} -- {stems[j]}: FAILED")
+                    # print(f"{stems[i]} -- {stems[j]}: FAILED")
                     failed.append((i, j))
                     continue
 
@@ -250,12 +270,40 @@ if __name__ == "__main__":
         sizes = np.bincount(labels)
         print(f"{len(edges)} links, {(sizes > 1).sum()} connected groups (sizes {sizes[sizes > 1].tolist()}), " f"{(sizes == 1).sum()} isolated images")
 
-        pdb.set_trace()
-        # Get a list of isolated images to skip them
-        iso = np.where(sizes[labels] == 1)[0]
-        iso_stems = [str(stems[i]) for i in iso]
+        if OFF_JUMP is None:
+            OFF_JUMP = 0
+            isol_number = 0
+        else:
+            OFF_JUMP += 1
 
-        N_chains = ncomp - len(iso_stems)
+        if OFF_JUMP == OFF_JUMP_MAX:
+            OFF_JUMP = 0
+            isol_number +=1
+
+            if np.unique(sizes)[isol_number] > ISOL_NUMBER_MAX:
+                print("LAST CHANCE")
+                pdb.set_trace()
+
+            iso = np.where(sizes[labels] == np.unique(sizes)[isol_number])[0]
+            iso_stems += [str(stems[i]) for i in iso]
+
+        # Get a list of isolated images to skip them
+        if len(iso_stems) == 0:
+            iso = np.where(sizes[labels] == 1)[0]
+            iso_stems = [str(stems[i]) for i in iso]
+
+        N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
+
+        
+    pdb.set_trace()
+
+
+
+        # edges = sorted(edges, key=lambda e: (e[0], e[1]))
+        # info = sorted(info, key=lambda e: (e[0], e[1]))
+        # failed = sorted(failed, key=lambda e: (e[0], e[1]))
+        # # save for the second pass (overlap_map.py / re-matching)
+        # with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed}, fh)
 
 
 
@@ -329,7 +377,7 @@ if __name__ == "__main__":
 
     pdb.set_trace()
 
-
+print("DONE")
 pdb.set_trace()
 
 
