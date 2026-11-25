@@ -8,7 +8,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 import pickle
 
-from func import extract, match_pair
+from func import extract, match_pair, get_graph
 
 
 import pdb
@@ -159,6 +159,7 @@ if __name__ == "__main__":
     # List img files
     img_files = [f for f in os.listdir(IMG_PATH) if f.lower().endswith(IMG_EXT)]
     stems = np.sort([Path(f).stem for f in img_files])
+    N_STEMS = len(stems)
 
     # Get the intrinsics
     if Path(IN_PATH / "intrinsics.json").exists():
@@ -248,7 +249,6 @@ if __name__ == "__main__":
                 res = match_pair(A, B, ratio = RATIO, n_min = MIN_PTS, thr = THR_PIX)
 
                 if res is None:
-                    # print(f"{stems[i]} -- {stems[j]}: FAILED")
                     failed.append((i, j))
                     continue
 
@@ -257,18 +257,14 @@ if __name__ == "__main__":
                     sel = rng.choice(len(pi), MAX_PTS, replace=False)
                     pi, pj = pi[sel], pj[sel]
 
-                # if plot:
-                #     plot_homog()
+                if plot:
+                    plot_homog()
 
                 edges.append((i, j, pi, pj, H))
                 info.append((i, j, len(pi)))
 
         # Construct a Graph
-        G = csr_matrix((np.ones(len(edges)), ([e[0] for e in edges], [e[1] for e in edges])), 
-            shape=(len(stems), len(stems)))
-        ncomp, labels = connected_components(G, directed=False)
-        sizes = np.bincount(labels)
-        # print(f"{len(edges)} links, {(sizes > 1).sum()} connected groups (sizes {sizes[sizes > 1].tolist()}), " f"{(sizes == 1).sum()} isolated images")
+        comp, sizes, _, _, _ = get_graph(edges, N_STEMS)
 
         if LAST_CHANCE:
             N_chains = -99.
@@ -287,19 +283,15 @@ if __name__ == "__main__":
                 MIN_PTS = 10
                 OFF_JUMP = 0
                 LAST_CHANCE = True
-                # print("LAST CHANCE")
-                # pdb.set_trace()
                 continue
                 
 
-            iso = np.where(sizes[labels] == np.unique(sizes)[isol_number])[0]
+            iso = np.where(sizes[comp] == np.unique(sizes)[isol_number])[0]
             iso_stems += [str(stems[i]) for i in iso]
-
-            print("HERE")
 
         # Get a list of isolated images to skip them
         if len(iso_stems) == 0:
-            iso = np.where(sizes[labels] == 1)[0]
+            iso = np.where(sizes[comp] == 1)[0]
             iso_stems = [str(stems[i]) for i in iso]
 
         if N_chains == -99.:
@@ -307,16 +299,13 @@ if __name__ == "__main__":
         N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
         print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {np.unique(sizes)[isol_number]}, N_links: {len(edges)}")
 
-
     edges = sorted(edges, key=lambda e: (e[0], e[1]))
     info = sorted(info, key=lambda e: (e[0], e[1]))
     failed = sorted(failed, key=lambda e: (e[0], e[1]))
     # save for the second pass (overlap_map.py / re-matching)
-    with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed}, fh)
-
-
-    print("DONE")
-    pdb.set_trace()
+    with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 
+        pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed, "ignored": 
+            iso_stems, "valid_group_min":int(np.unique(sizes)[isol_number-1]) }, fh)
 
 
 
