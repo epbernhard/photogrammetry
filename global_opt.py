@@ -206,13 +206,15 @@ def solve_component(nodes, comp_edges, model="sim", w_scale=20.0, w_persp=20.0, 
     Returns nodes, P (len(nodes), NP), residual of every match, edge id of every match, edges used.
     """
 
-    root = choose_root(nodes, comp_edges)
-    P0, tree = init_poses(nodes, comp_edges, thr = thr, root = root)
+    if v0_params is None:
+        root = choose_root(nodes, comp_edges)
+        P0, tree = init_poses(nodes, comp_edges, thr=thr, root=root)
+        T = np.linalg.inv(P0[nodes[0]])
+        P0 = {k: T @ P0[k] for k in P0}
+        if plot:
+            plot_init(P0, tree, comp_edges, arrow=150)
+        nodes = [k for k in nodes if k in P0]
 
-    if plot:
-        plot_init(P0, tree, comp_edges, arrow=150)
-
-    nodes = [k for k in nodes if k in P0]
     loc = {k: a for a, k in enumerate(nodes)}
     comp_edges = [e for e in comp_edges if e[0] in loc and e[1] in loc]
     ei = np.concatenate([np.full(len(e[2]), loc[e[0]]) for e in comp_edges])
@@ -222,6 +224,9 @@ def solve_component(nodes, comp_edges, model="sim", w_scale=20.0, w_persp=20.0, 
     XJ = np.vstack([e[3] for e in comp_edges]).astype(np.float64)
 
     nfree = len(nodes) - 1
+    if v0_params is not None:
+        assert v0_params.size == nfree * NP[model], \
+            f"v0_params has {v0_params.size} values, expected {nfree * NP[model]}"
     v = (np.concatenate([matrix_to_params(P0[k], model) for k in nodes[1:]]) if v0_params is None else v0_params)
     mask = np.ones(len(ei), bool)
     for _ in range(rounds):                              # round 2 re-selects the matches with the solved poses
@@ -349,7 +354,8 @@ if __name__ == "__main__":
     n = len(stems)
 
     USE_HOMOG = True                                     # second stage with a homography per image
-    PREVIEW_COLOR = True     
+    PREVIEW_COLOR = False     
+    FINE_TUNE = True
 
     MIN_PTS = 20
     THR_PIX = 3
@@ -369,38 +375,40 @@ if __name__ == "__main__":
     comp_edges = [e[:4] for e in edges if labels[e[0]] == comp_id]
     print(f"\nUsing images {stems[nodes[0]]} ... {stems[nodes[-1]]} ({len(nodes)} images, {len(comp_edges)} edges)")
 
-    nodes, P, res, eid, ce = solve_component(nodes, comp_edges, thr = THR_PIX, rounds=1, model="sim", 
-        w_scale = 100., f_scale = 2.)
-    print("similarity stage:")
-    med = edge_report(res, eid, ce, stems)
-    model = "sim"
+    h0 = cv.imread(str(IMG_PATH / f"{stems[nodes[0]]}.JPG"), cv.IMREAD_GRAYSCALE)
+    half_w = h0.shape[1] * SCALE / 2
+
+    if not FINE_TUNE:
+
+        nodes, P, res, eid, ce = solve_component(nodes, comp_edges, thr = THR_PIX, rounds=1, model="sim", 
+            w_scale = 100., f_scale = 2., max_nfev = 100, half_w = half_w)
+        print("similarity stage:")
+        med = edge_report(res, eid, ce, stems)
+        model = "sim"
+
+    if FINE_TUNE:
+        assert USE_HOMOG, "FINE_TUNE needs USE_HOMOG"
+        ce = comp_edges
 
     if USE_HOMOG:
 
-        # # 1. drop gross outlier edges
-        # _med, _perc = np.median(med), np.percentile(med, 90)
-        # limit = _med + 3 * _perc
-        # bad = med > limit
-        # print(f"dropping {bad.sum()} of {len(ce)} edges (limit {limit:.2f} px): "+ ", ".join(f"{ce[k][0]}-{ce[k][1]}" for k in np.where(bad)[0]))
-        # ce = [e for e, b in zip(ce, bad) if not b]
+        if FINE_TUNE:
+            saved = np.load(OUT_PATH / "poses.npz")
+            assert float(saved["fxy"]) == SCALE, "saved poses are at another scale"
+            M_all = saved["M"]
 
-        # # 2. keep the largest connected group (pruning can disconnect frames)
-        # G = csr_matrix((np.ones(len(ce)), ([e[0] for e in ce], [e[1] for e in ce])), shape=(n, n))
-        # _, lab = connected_components(G, directed=False)
-        # main = np.bincount(lab[nodes]).argmax()
-        # row = {k: a for a, k in enumerate(nodes)}
-        # nodes_h = [k for k in nodes if lab[k] == main]
-        # ce = [e for e in ce if lab[e[0]] == main]
-        # print(f"{len(nodes) - len(nodes_h)} frames left out")
+            bad = [k for k in nodes if not np.isfinite(M_all[k]).all()]
+            if bad:
+                raise ValueError(f"{len(bad)} nodes have no saved pose, e.g. {bad[:5]}")
 
-        # # 3. start poses for exactly those nodes, relative to the new anchor nodes_h[0]
-        # Ms = {k: params_to_matrix(P[row[k]], "sim") for k in nodes_h}
-        # T0 = np.linalg.inv(Ms[nodes_h[0]])
-        # v0 = np.concatenate([matrix_to_params(T0 @ Ms[k], "homog") for k in nodes_h[1:]])
+            T0 = np.linalg.inv(M_all[nodes[0]])                  # make nodes[0] the identity, as the solver's anchor
+            norm = lambda H: H / H[2, 2]
+            v0 = np.concatenate([matrix_to_params(norm(T0 @ M_all[k]), "homog") for k in nodes[1:]])
+        else:
+            v0 = np.concatenate([matrix_to_params(params_to_matrix(P[a], "sim"), "homog") for a in range(1, len(nodes))])
 
-        v0 = np.concatenate([matrix_to_params(params_to_matrix(P[a], "sim"), "homog") for a in range(1, len(nodes))])
-        nodes, P, res, eid, ce = solve_component(nodes, ce, model="homog", v0_params=v0, 
-            rounds=1, f_tol=1e-4, w_scale = 100., w_persp = 1000., thr = THR_PIX, f_scale = 2.)
+        nodes, P, res, eid, ce = solve_component(nodes, ce, model="homog", v0_params=v0, half_w = half_w, 
+            rounds=1, f_tol=1e-4, w_scale = 100., w_persp = 1000., thr = THR_PIX, f_scale = 2., max_nfev = 200)
 
         print("homography stage:")
         edge_report(res, eid, ce, stems)
@@ -412,17 +420,6 @@ if __name__ == "__main__":
     np.savez(OUT_PATH / "poses.npz", M=M_all, stems=np.array(stems), fxy=SCALE)
     print("\nposes saved in", OUT_PATH / "poses.npz")
 
-    # data  = np.load(OUT_PATH / "poses.npz")
-    # M_all = data["M"]
-    # stems = [str(s) for s in data["stems"]]
-    # fxy   = float(data["fxy"])
-
-    # drop = weak_nodes(comp_edges, chain_gap=1, min_far=1)
-    # print(f"dropping {len(drop)} weak nodes: {sorted(drop)}")
-
-    # # keep M_all indexed by original node id (shape (n, 3, 3)); just restrict which nodes we render
-    # nodes = [k for k in nodes if k not in drop]
-
     # trajectory of the image centres in the world frame, coloured by component
     cen = np.array([cv.perspectiveTransform(np.zeros((1, 1, 2), np.float32), M)[0, 0] 
                     if np.isfinite(M).all() else [np.nan, np.nan]
@@ -432,6 +429,6 @@ if __name__ == "__main__":
     plt.savefig(TEMP_PATH / 'img_centers.jpg', dpi = 300)
 
     stem_to_path = {p.stem: p for p in IMG_PATH.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}}
-    prev = render_preview({k: M_all[k] for k in nodes}, nodes, stem_to_path, stems, SCALE, rel=1, mode="average", color = PREVIEW_COLOR)
+    prev = render_preview({k: M_all[k] for k in nodes}, nodes, stem_to_path, stems, SCALE, rel=0.3, mode="average", color = PREVIEW_COLOR)
     cv.imwrite(str(OUT_PATH / "preview.png"), prev)
 
