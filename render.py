@@ -59,7 +59,9 @@ if __name__ == "__main__":
     OUT_PATH = PROJECT_PATH / f"OUT"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
-    OUT_PYR = (OUT_PATH / "pyr")
+    OUT_MOS = (OUT_PATH / "mosaic")
+    OUT_MOS.mkdir(parents=True, exist_ok=True)
+    OUT_PYR = (OUT_MOS / "pyr")
     OUT_PYR.mkdir(parents=True, exist_ok=True)
 
     if plot:
@@ -75,7 +77,7 @@ if __name__ == "__main__":
     edges = D['edges']
     stems = D['stems']
 
-    poses  = np.load(OUT_PATH / "poses.npz")
+    poses  = np.load(OUT_PATH / "poses_nadir.npz")
     M_all = poses["M"]
 
     k = 1.0 / SCALE
@@ -111,8 +113,7 @@ if __name__ == "__main__":
             small = img if d == 1 else cv.resize(img, None, fx=1/d, fy=1/d, interpolation=cv.INTER_AREA)
             cv.imwrite(str(out / f"{stem}.jpg"), small, [cv.IMWRITE_JPEG_QUALITY, 85])
 
-    pdb.set_trace()
-    with open("poses.json", "w") as fh:
+    with open(OUT_MOS / "poses.json", "w") as fh:
         json.dump({"w": w_full, "h": h_full, "path": "pyr/{d}/{stem}.jpg", "images": images}, fh, allow_nan=False)
     print(len(images), "of", len(stems), "frames exported")
 
