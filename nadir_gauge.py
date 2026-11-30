@@ -83,8 +83,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "IMGS_S2"
+    OUT_PATH = PROJECT_PATH / f"OUT_S2"
 
     if plot:
         TEMP_PATH = OUT_PATH / "TEMP"
@@ -110,6 +110,3 @@ if __name__ == "__main__":
     print(f"correction of about {tilt:.1f} degrees")
 
     np.savez(OUT_PATH / "poses_nadir.npz", M=M_nadir, stems=data["stems"], fxy=data["fxy"])
-
-    pdb.set_trace()
-

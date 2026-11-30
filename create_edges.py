@@ -28,7 +28,7 @@ def build_mosaic(img1, img2, H_pix, blend="average"):
     x_min, y_min = np.floor(all_pts.min(axis=0)).astype(int)
     x_max, y_max = np.ceil(all_pts.max(axis=0)).astype(int)
     W, Hc = int(x_max - x_min), int(y_max - y_min)
-    if W * Hc > 35 * max(w1 * h1, w2 * h2):
+    if W * Hc > 150 * max(w1 * h1, w2 * h2):
         raise ValueError(f"Canvas {W}x{Hc} is implausibly large, the transform is probably degenerate for {W * Hc/max(w1 * h1, w2 * h2)}.")
 
     T = np.array([[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], np.float64)
@@ -136,8 +136,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "_IMGS"
+    OUT_PATH = PROJECT_PATH / f"_OUT"
     OUT_PATH.mkdir(parents=True, exist_ok=True)
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_FEATURES.mkdir(parents=True, exist_ok=True)
@@ -295,6 +295,7 @@ if __name__ == "__main__":
             iso_stems = [str(stems[i]) for i in iso]
 
         if N_chains == -99.:
+            isol_number -= 1
             break
         N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
         print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {np.unique(sizes)[isol_number]}, N_links: {len(edges)}")
@@ -302,10 +303,11 @@ if __name__ == "__main__":
     edges = sorted(edges, key=lambda e: (e[0], e[1]))
     info = sorted(info, key=lambda e: (e[0], e[1]))
     failed = sorted(failed, key=lambda e: (e[0], e[1]))
+
     # save for the second pass (overlap_map.py / re-matching)
     with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 
         pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed, "ignored": 
-            iso_stems, "valid_group_min":int(np.unique(sizes)[isol_number-1]) }, fh)
+            iso_stems, "valid_group_min":int(np.unique(sizes)[isol_number]) }, fh)
 
 
 

@@ -54,7 +54,7 @@ def plot_init(P, tree, comp_edges, arrow=150):
               angles='xy', scale_units='xy', scale=1/arrow, width=0.002, color='tab:blue', zorder=2)
 
     ax.plot(*pos[tree[0][0]], 's', mfc='none', mec='r', ms=12)   # root
-    plt.savefig(TEMP_PATH / "prior_pos.jpg", dpi = 300)
+    plt.savefig(TEMP_PATH / "init_pos_CLE.jpg", dpi = 300)
     plt.close('all')
 
 def build_mosaic(img1, img2, H_pix, blend="average"):
@@ -193,8 +193,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "IMGS_S3"
+    OUT_PATH = PROJECT_PATH / f"OUT_S3"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -202,7 +202,7 @@ if __name__ == "__main__":
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
 
-    MIN_PTS = 20
+    MIN_PTS = 30
     THR_PIX = 3
     RATIO = 0.75
     MAX_PTS = 300
@@ -281,21 +281,15 @@ if __name__ == "__main__":
         _edges, _info, _failed = match_cand(candidates, OUT_DIR_FEATURES, stems, done = done, 
             MIN_PTS = MIN_PTS, THR_PIX = THR_PIX, RATIO = RATIO, MAX_PTS = MAX_PTS, TQDM_LAB = 'Matching (angle)')
 
-        for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
-            plot_homog()
+        if plot:
+            for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
+                plot_homog()
 
         edges = sorted(edges + _edges, key=lambda e: (e[0], e[1]))
         info = sorted(info + _info, key=lambda e: (e[0], e[1]))
         failed = sorted(failed + _failed, key=lambda e: (e[0], e[1]))
         done = {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in info}
         done |= {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in failed}
-
-        if plot:
-            comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
-
-            root = choose_root(nodes, comp_edges)
-            P0, tree = init_poses(nodes, comp_edges, thr = THR_PIX, root = root)
-            plot_init(P0, tree, comp_edges, arrow=150)
 
         # CLOSE CHAINS BY COMPONENTS
         comp, sizes, _, _, _ = get_graph(edges, N_STEMS)
@@ -335,8 +329,9 @@ if __name__ == "__main__":
         _edges, _info, _failed = match_cand(candidates, OUT_DIR_FEATURES, stems, done = done, 
             MIN_PTS = MIN_PTS, THR_PIX = THR_PIX, RATIO = RATIO, MAX_PTS = MAX_PTS, TQDM_LAB = 'Matching (comp. jump)')
 
-        for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
-            plot_homog()
+        if plot:
+            for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
+                plot_homog()
 
         edges = sorted(edges + _edges, key=lambda e: (e[0], e[1]))
         info = sorted(info + _info, key=lambda e: (e[0], e[1]))
@@ -388,14 +383,23 @@ if __name__ == "__main__":
         _edges, _info, _failed = match_cand(candidates, OUT_DIR_FEATURES, stems, done = done, 
             MIN_PTS = MIN_PTS, THR_PIX = THR_PIX, RATIO = RATIO, MAX_PTS = MAX_PTS, TQDM_LAB = 'Matching (KNN tree)')
 
-        for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
-            plot_homog()
+        if plot:
+            for i, j, pi, pj, H in tqdm(_edges, desc='Plotting Homog. cand'):
+                plot_homog()
 
         edges = sorted(edges + _edges, key=lambda e: (e[0], e[1]))
         info = sorted(info + _info, key=lambda e: (e[0], e[1]))
         failed = sorted(failed + _failed, key=lambda e: (e[0], e[1]))
         done = {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in info}
         done |= {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in failed}
+
+
+    if plot:
+        comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
+
+        root = choose_root(nodes, comp_edges)
+        P0, tree = init_poses(nodes, comp_edges, thr = THR_PIX, root = root)
+        plot_init(P0, tree, comp_edges, arrow=150)
 
 
     with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 

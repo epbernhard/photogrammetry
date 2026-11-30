@@ -14,7 +14,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
-from func import init_poses
+from func import init_poses, get_graph
 
 import pdb
 
@@ -337,8 +337,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "IMGS_S4"
+    OUT_PATH = PROJECT_PATH / f"OUT_S4"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -351,11 +351,12 @@ if __name__ == "__main__":
         D = pickle.load(fh)
     edges = D['edges']
     stems = D['stems']
-    n = len(stems)
+    N_STEMS = len(stems)
+    M_all = np.full((N_STEMS, 3, 3), np.nan)
 
     USE_HOMOG = True                                     # second stage with a homography per image
     PREVIEW_COLOR = False     
-    FINE_TUNE = True
+    FINE_TUNE = False
 
     MIN_PTS = 20
     THR_PIX = 3
@@ -363,17 +364,10 @@ if __name__ == "__main__":
     MAX_PTS = 300
     SCALE = 0.2
 
-    G = csr_matrix((np.ones(len(edges)), ([e[0] for e in edges], [e[1] for e in edges])), shape=(n, n))
-    ncomp, labels = connected_components(G, directed=False)
-    sizes = np.bincount(labels)
-    print(f"{ncomp} connected components, sizes: {sizes[sizes > 1].tolist()} (+{(sizes == 1).sum()} isolated images)")
-
-    M_all = np.full((n, 3, 3), np.nan)
-    comp_id = np.where(sizes == sizes.max())[0]
-
-    nodes = sorted(np.where(labels == comp_id)[0].tolist())
-    comp_edges = [e[:4] for e in edges if labels[e[0]] == comp_id]
+    comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
     print(f"\nUsing images {stems[nodes[0]]} ... {stems[nodes[-1]]} ({len(nodes)} images, {len(comp_edges)} edges)")
+
+    pdb.set_trace()
 
     h0 = cv.imread(str(IMG_PATH / f"{stems[nodes[0]]}.JPG"), cv.IMREAD_GRAYSCALE)
     half_w = h0.shape[1] * SCALE / 2
@@ -408,7 +402,7 @@ if __name__ == "__main__":
             v0 = np.concatenate([matrix_to_params(params_to_matrix(P[a], "sim"), "homog") for a in range(1, len(nodes))])
 
         nodes, P, res, eid, ce = solve_component(nodes, ce, model="homog", v0_params=v0, half_w = half_w, 
-            rounds=1, f_tol=1e-4, w_scale = 100., w_persp = 1000., thr = THR_PIX, f_scale = 2., max_nfev = 200)
+            rounds=1, f_tol=1e-4, w_scale = 100., w_persp = 1000., thr = THR_PIX, f_scale = 2., max_nfev = 300)
 
         print("homography stage:")
         edge_report(res, eid, ce, stems)

@@ -8,65 +8,6 @@ from collections import Counter
 
 from func import init_poses, get_graph, choose_root
 
-def prune_dangling_branches(tree, edges, max_branch_len=3):
-    adj_tree = {}
-    for p, c in tree:
-        adj_tree.setdefault(p, []).append(c)
-        adj_tree.setdefault(c, []).append(p)
-
-    adj_graph = {}
-    for e in edges:
-        i, j = int(e[0]), int(e[1])
-        adj_graph.setdefault(i, set()).add(j)
-        adj_graph.setdefault(j, set()).add(i)
-
-    root = tree[0][0]
-
-    # BFS parent dict (unambiguous direction toward root)
-    parent_of = {root: None}
-    for p, c in tree:
-        parent_of[c] = p
-
-    leaves = [n for n, nb in adj_tree.items() if len(nb) == 1 and n != root]
-
-    to_prune = set()
-    seen = set()
-
-    for leaf in leaves:
-        if leaf in seen:
-            continue
-
-        branch = []
-        curr = leaf
-        anchor = None
-
-        while curr is not None:
-            branch.append(curr)
-            seen.add(curr)
-
-            graph_nbrs = adj_graph.get(curr, set())
-            tree_nbrs  = set(adj_tree.get(curr, []))
-
-            # A cross-edge is a graph neighbor that is not a tree neighbor.
-            ext = graph_nbrs - tree_nbrs
-
-            if ext:
-                anchor = curr
-                break
-            if curr == root:
-                anchor = root
-                break
-
-            curr = parent_of[curr]
-
-        if anchor is not None and branch and branch[-1] == anchor:
-            branch = branch[:-1]
-
-        if len(branch) > max_branch_len:
-            to_prune.update(branch)
-
-    return to_prune
-
 
 def dlt_cond(pi, pj, w, h):
     # Normalize
@@ -124,7 +65,7 @@ def plot_init(P, tree, comp_edges, arrow=150):
               angles='xy', scale_units='xy', scale=1/arrow, width=0.002, color='tab:blue', zorder=2)
 
     ax.plot(*pos[tree[0][0]], 's', mfc='none', mec='r', ms=12)   # root
-    plt.savefig(TEMP_PATH / "prior_pos_pruned.jpg", dpi = 300)
+    plt.savefig(TEMP_PATH / "init_pos_pruned.jpg", dpi = 300)
     plt.close('all')
 
 def tail_nodes(edges, chain_gap, cascade=False):
@@ -164,8 +105,8 @@ if __name__ == "__main__":
      # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "IMGS_S3"
+    OUT_PATH = PROJECT_PATH / f"OUT_S3"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -240,132 +181,21 @@ if __name__ == "__main__":
         comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
         seen += tails
     
-    pdb.set_trace()
 
-    # ------- Test prune by hand
-    # pdb.set_trace()
-    # prune = set(n for n in set([5, 6]))
-    # edges = [e for e in edges if int(e[0]) not in prune and int(e[1]) not in prune]
-    # comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
-
-
-
-    # img = cv.imread(IMG_PATH / (stems[0]+".JPG"))
-    # h, w = img.shape[:2]
-    # cond = [dlt_cond(e[2], e[3], w, h) for e in edges]
-
-    # # According to DLT the 10 worst edges are:
-    # # ('PA131023', 'PA131129'), 
-    # # ('PA131152', 'PA131183'), 
-    # # ('PA130749', 'PA130905'), 
-    # # ('PA130775', 'PA130868'), 
-    # # ('PA131069', 'PA131074'), 
-    # # ('PA130775', 'PA130870'), 
-    # # ('PA130161', 'PA130237'), 
-    # # ('PA130370', 'PA130478'), 
-    # # ('PA130775', 'PA130869'), 
-    # # ('PA131155', 'PA131180')
-
-    # # pdb.set_trace()
-    # # with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: pickle.dump({"stems": stems, "edges": edges, "info": D['info'], "failed": D['failed'], "ignored": D['ignored'], "valid_group_min":D['valid_group_min'] }, fh)
-
-    # root = choose_root(nodes, comp_edges)
-    # P, tree = init_poses(nodes, comp_edges, thr = THR_PIX, root = root)
-    # plot_init(P, tree, comp_edges)
+    if plot:
+        comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
+        root = choose_root(nodes, comp_edges)
+        P0, tree = init_poses(nodes, comp_edges, thr=THR_PIX, root=root)
+        T = np.linalg.inv(P0[nodes[0]])
+        P0 = {k: T @ P0[k] for k in P0}
+        plot_init(P0, tree, comp_edges, arrow=150)
 
 
-    # from collections import deque
-
-    # def path_from_root(tree, root, target):
-    #     adj = {}
-    #     for p, c in tree:
-    #         adj.setdefault(p, []).append(c)
-    #         adj.setdefault(c, []).append(p)
-    #     prev = {root: None}
-    #     q = deque([root])
-    #     while q:
-    #         n = q.popleft()
-    #         if n == target: break
-    #         for m in adj.get(n, []):
-    #             if m not in prev:
-    #                 prev[m] = n
-    #                 q.append(m)
-    #     if target not in prev:
-    #         return None
-    #     path = []
-    #     n = target
-    #     while n is not None:
-    #         path.append(n)
-    #         n = prev[n]
-    #     return path[::-1]
-
-    # print(path_from_root(tree, root, 84))
-
-    # pdb.set_trace()
-
-# # Now rebuild the KD-tree with only the clean nodes
-# keys = np.array(sorted(P))
-# XY = np.array([P[k][:2, 2] for k in keys])
-# tree_kdtree = cKDTree(XY) # renamed to avoid shadowing the BFS tree
+    edges = sorted(edges, key=lambda e: (e[0], e[1]))
+    # save for the second pass (overlap_map.py / re-matching)
+    with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 
+        pickle.dump({"stems": stems, "edges": edges, "info": D["info"], "failed": D["failed"], 
+            "ignored": D["ignored"], "valid_group_min":D["valid_group_min"]}, fh)
 
 
-
-
-    
-
-
-
-
-# # --- score all edges and split into strong / weak -----------------------
-# SCORE_THR = 0.03   # tune once on your data
-
-# def edge_score(pi, pj, w, h):
-#     P = pi.copy()
-#     P[:, 0] /= w; P[:, 1] /= h
-#     P -= P.mean(axis=0)
-#     lmin, lmax = np.linalg.eigvalsh(P.T @ P / len(P))
-#     return float(lmin)
-
-# scores = []
-# for (i, j, pi, pj, H) in edges:
-#     # use image size of image i; you can cache it per stem
-#     h_i, w_i = img_size[stems[i]]
-#     scores.append(edge_score(pi, pj, w_i, h_i))
-
-# scores = np.array(scores)
-# strong_mask = scores > SCORE_THR
-# edges_strong = [e for e, m in zip(edges, strong_mask) if m]
-# edges_weak   = [e for e, m in zip(edges, strong_mask) if not m]
-
-# # --- ensure the strong subgraph spans every node ------------------------
-# node_ids = np.unique([int(k) for e in edges for k in e[:2]])
-# def connected(edge_list):
-#     adj = {int(k): set() for k in node_ids}
-#     for e in edge_list:
-#         i, j = int(e[0]), int(e[1])
-#         adj[i].add(j); adj[j].add(i)
-#     seen, stack = set(), [int(node_ids[0])]
-#     while stack:
-#         n = stack.pop()
-#         if n in seen: continue
-#         seen.add(n); stack.extend(adj[n] - seen)
-#     return seen == set(int(k) for k in node_ids)
-
-# if not connected(edges_strong):
-#     # re-add weak edges, best score first, until connected
-#     for e in sorted(edges_weak, key=lambda e: -scores[edges.index(e)]):
-#         edges_strong.append(e)
-#         if connected(edges_strong):
-#             break
-#     # rebuild edges_weak from what remains in `edges` but not in edges_strong
-
-# # --- solve global fit on strong edges -----------------------------------
-# P, tree = init_poses(nodes, comp_edges_strong, thr=THR_PIX, root=root)
-
-# # --- validate weak edges against the solution ---------------------------
-# for (i, j, pi, pj, H) in edges_weak:
-#     if i not in P or j not in P: continue
-#     Pij = np.linalg.inv(P[j]) @ P[i]     # same convention as H
-#     err = reprojection_error(Pij, H, pi, pj)   # your function
-#     print(f"{stems[i]} - {stems[j]}: score={score}, err={err:.1f}px")
-#     # optionally re-add if err < small
+  
