@@ -8,7 +8,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 import pickle
 
-from func import extract, match_pair, get_graph
+from func import extract, match_pair, get_graph, extract_bypair
 
 
 import pdb
@@ -173,32 +173,32 @@ if __name__ == "__main__":
         k1 = 0.
     
     # Params matching
-    MIN_PTS = 50
-    MIN_PTS_12 = 30
+    MIN_PTS = 15
+    MIN_PTS_12 = 15
     SCALE = 0.2
     OFFSETS_MAX = 4
     OFF_JUMP_MAX = 5
     ISOL_NUMBER_MAX = 10
-    THR_PIX = 3
-    RATIO = 0.75
+    THR_PIX = 5
+    RATIO = 0.8
     MAX_PTS = 300
-    nfeatures = 5000
+    nfeatures = 1000
     contrastThreshold = 0.05
-    edgeThreshold = 3
-    sigma = 2.3
-    nOctaveLayers = 12
-    clipLimit = 2
-    tileGridSize = (8,8)
+    edgeThreshold = 10
+    sigma = 3.6
+    nOctaveLayers = 3
+    clipLimit = 3
+    tileGridSize = (4,4)
 
     # Extract and save the features using SIFT    
     [extract(IMG_PATH / img, OUT_DIR_FEATURES, 
         nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, sigma=sigma, 
         nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, scale = SCALE, 
-        f_full = f_full, k1 = k1, redo = False) for img in tqdm(img_files, desc="Feature Extraction")]
+        f_full = f_full, k1 = k1, redo = False, imgs_tocheck=['B']) for img in tqdm(img_files, desc="Feature Extraction")]
 
 
     # MATCHING
-    if os.path.exists(OUT_DIR_EDGES / "edges.pkl"):
+    if os.path.exists(OUT_DIR_EDGES / "_edges.pkl"):
         with open(OUT_DIR_EDGES / "edges.pkl", "rb") as fh:
             D = pickle.load(fh)
         edges = D['edges']
@@ -220,33 +220,57 @@ if __name__ == "__main__":
 
             D = np.load(OUT_DIR_FEATURES / f"{stems[i]}.npz")
             A = {"pts":D["pts"], "des":D["des"]}
-               
+            
             for off in range(1, OFFSETS_MAX+1):
                 j = i + off
                 if j >= len(stems):
                     continue
 
                 if stems[j] in iso_stems:
+
                     while stems[j] in iso_stems:
                         j += 1
+                        if j >= len(stems):
+                            break
                     j += OFF_JUMP
                     if j >= len(stems):
                         continue
-                    # print(i, j, stems[i], stems[j])
-                    # pdb.set_trace()
                 
                 if (i, j) in [_info[:2] for _info in info]: continue
                 if (i, j) in failed: continue
 
-                D = np.load(OUT_DIR_FEATURES / f"{stems[j]}.npz")
-                B = {"pts":D["pts"], "des":D["des"]}
+                _D = np.load(OUT_DIR_FEATURES / f"{stems[j]}.npz")
+                B = {"pts":_D["pts"], "des":_D["des"]}
 
                 if abs(np.diff([i,j])) == 1:
-                    MIN_PTS = MIN_PTS_12
+                    _MIN_PTS = MIN_PTS_12
                 else:
-                    MIN_PTS = MIN_PTS
+                    _MIN_PTS = MIN_PTS
 
-                res = match_pair(A, B, ratio = RATIO, n_min = MIN_PTS, thr = THR_PIX)
+                # pts_A, des_A, pts_B, des_B = extract_bypair(IMG_PATH / f"{stems[i]}.JPG", IMG_PATH / f"{stems[j]}.JPG", OUT_DIR_FEATURES, 
+                #     nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, sigma=sigma, 
+                #     nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, scale = SCALE, 
+                #     f_full = f_full, k1 = k1, redo = True)
+                # A = {"pts":pts_A, "des":des_A}
+                # B = {"pts":pts_B, "des":des_B}
+                # print(len(A['pts']))
+                # print(len(B['pts']))
+
+
+                # img_a = cv.imread(IMG_PATH / (stems[i] + ".JPG"), cv.IMREAD_GRAYSCALE)
+                # h, w = img_a.shape[:2]
+                # K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
+                # dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
+                # img_a = cv.undistort(img_a, K, dist)
+                # img_a = cv.resize(img_a, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
+
+                # img_b = cv.imread(IMG_PATH / (stems[j] + ".JPG"), cv.IMREAD_GRAYSCALE)
+                # img_b = cv.undistort(img_b, K, dist)
+                # img_b = cv.resize(img_b, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
+
+                # print(f"{stems[i], stems[j]}")
+
+                res = match_pair(A, B, ratio = RATIO, n_min = _MIN_PTS, thr = THR_PIX, img_a = None, img_b = None)
 
                 if res is None:
                     failed.append((i, j))
@@ -297,8 +321,18 @@ if __name__ == "__main__":
         if N_chains == -99.:
             isol_number -= 1
             break
-        N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
-        print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {np.unique(sizes)[isol_number]}, N_links: {len(edges)}")
+
+        if np.unique(sizes).shape == 1 and np.unique(sizes)[0] == 1:
+            raise ValueError("I could not build any chains from the data.")
+
+        if np.unique(sizes).shape[0] == 1:
+            N_chains = 1
+            valid_group_min = 0
+            print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: 0, N_links: {len(edges)}")
+        else:
+            N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
+            valid_group_min = int(np.unique(sizes)[isol_number])
+            print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {int(np.unique(sizes)[isol_number])}, N_links: {len(edges)}")        
 
     edges = sorted(edges, key=lambda e: (e[0], e[1]))
     info = sorted(info, key=lambda e: (e[0], e[1]))
@@ -307,7 +341,7 @@ if __name__ == "__main__":
     # save for the second pass (overlap_map.py / re-matching)
     with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 
         pickle.dump({"stems": stems, "edges": edges, "info": info, "failed": failed, "ignored": 
-            iso_stems, "valid_group_min":int(np.unique(sizes)[isol_number]) }, fh)
+            iso_stems, "valid_group_min": valid_group_min}, fh)
 
 
 

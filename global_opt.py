@@ -337,8 +337,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_S4"
-    OUT_PATH = PROJECT_PATH / f"OUT_S4"
+    IMG_PATH = IN_PATH / "_IMGS"
+    OUT_PATH = PROJECT_PATH / f"_OUT"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -358,16 +358,11 @@ if __name__ == "__main__":
     PREVIEW_COLOR = False     
     FINE_TUNE = False
 
-    MIN_PTS = 20
     THR_PIX = 3
-    RATIO = 0.75
-    MAX_PTS = 300
     SCALE = 0.2
 
     comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
     print(f"\nUsing images {stems[nodes[0]]} ... {stems[nodes[-1]]} ({len(nodes)} images, {len(comp_edges)} edges)")
-
-    pdb.set_trace()
 
     h0 = cv.imread(str(IMG_PATH / f"{stems[nodes[0]]}.JPG"), cv.IMREAD_GRAYSCALE)
     half_w = h0.shape[1] * SCALE / 2

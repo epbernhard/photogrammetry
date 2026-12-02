@@ -193,8 +193,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_S3"
-    OUT_PATH = PROJECT_PATH / f"OUT_S3"
+    IMG_PATH = IN_PATH / "_IMGS"
+    OUT_PATH = PROJECT_PATH / f"_OUT"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -202,9 +202,9 @@ if __name__ == "__main__":
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
 
-    MIN_PTS = 30
-    THR_PIX = 3
-    RATIO = 0.75
+    MIN_PTS = 15
+    THR_PIX = 5
+    RATIO = 0.8
     MAX_PTS = 300
     TOL = 0.3
     N_LEFT = 10

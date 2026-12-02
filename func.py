@@ -7,6 +7,90 @@ from scipy.sparse.csgraph import connected_components
 from scipy.ndimage import binary_dilation, label
 from collections import deque
 from tqdm import tqdm
+from skimage import exposure
+
+# module-level state so callbacks can mutate it
+_state = {
+    "pts_a": [], "pts_b": [], "pending": None,   # pending = (which, x, y)
+    "cols": 0, "h": 0,
+}
+
+def _on_mouse(event, x, y, flags, param):
+    if event != cv.EVENT_LBUTTONDOWN:
+        return
+    st = _state
+    if x < st["cols"]:
+        st["pending"] = ("a", x, y)          # clicked on image A
+    else:
+        # clicked on image B: only valid if we have an A point waiting
+        if st["pending"] is None or st["pending"][0] != "a":
+            return
+        _, xa, ya = st["pending"]
+        st["pts_a"].append((xa, ya))
+        st["pts_b"].append((x - st["cols"], y))
+        st["pending"] = None
+
+def pick_correspondences(img_a, img_b, title="click: A then B | u=undo | r=reset | q=done"):
+    """
+    img_a, img_b : uint8 grayscale (or BGR) images, same height preferred.
+    Returns (pts_a, pts_b) as float32 arrays of shape (n,2) in *pixel* coords.
+    """
+    st = _state
+    st.update({"pts_a": [], "pts_b": [], "pending": None})
+
+    # resize both to the same height so clicks line up nicely
+    h = max(img_a.shape[0], img_b.shape[0])
+    def fit(im):
+        s = h / im.shape[0]
+        return cv.resize(im, None, fx=s, fy=s, interpolation=cv.INTER_AREA)
+    a, b = fit(img_a), fit(img_b)
+
+    st["cols"] = a.shape[1]
+    st["h"] = h
+
+    cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
+    cv.setMouseCallback(title, _on_mouse)
+
+    while True:
+        # draw overlay
+        canvas = np.hstack([a, b])
+        if canvas.ndim == 2:
+            canvas = cv.cvtColor(canvas, cv.COLOR_GRAY2BGR)
+
+        for k, (pa, pb) in enumerate(zip(st["pts_a"], st["pts_b"])):
+            c = (0, 255, 0)
+            cv.circle(canvas, (pa[0], pa[1]), 4, c, -1)
+            cv.circle(canvas, (pb[0] + st["cols"], pb[1]), 4, c, -1)
+            cv.putText(canvas, str(k), (pa[0] + 5, pa[1] - 5),
+                       cv.FONT_HERSHEY_SIMPLEX, 0.4, c, 1)
+            cv.putText(canvas, str(k), (pb[0] + st["cols"] + 5, pb[1] - 5),
+                       cv.FONT_HERSHEY_SIMPLEX, 0.4, c, 1)
+
+        if st["pending"] is not None:
+            _, xa, ya = st["pending"]
+            cv.drawMarker(canvas, (xa, ya), (0, 0, 255),
+                          cv.MARKER_CROSS, 12, 1)
+
+        cv.putText(canvas, f"pairs: {len(st['pts_a'])}  |  {title}",
+                   (10, 20), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
+        cv.imshow(title, canvas)
+
+        key = cv.waitKey(20) & 0xFF
+        if key == ord("q"):
+            break
+        elif key == ord("u") and st["pts_a"]:
+            st["pts_a"].pop(); st["pts_b"].pop()
+        elif key == ord("r"):
+            st.update({"pts_a": [], "pts_b": [], "pending": None})
+
+    cv.destroyWindow(title)
+
+    # undo the fit() scaling so points are in the original image frames
+    sa = img_a.shape[0] / h
+    sb = img_b.shape[0] / h
+    pa = np.array(st["pts_a"], np.float32) * sa
+    pb = np.array(st["pts_b"], np.float32) * sb
+    return pa, pb
 
 def match_cand(candidates, PATH, stems, done = [], MIN_PTS = 20, 
     THR_PIX = 3, RATIO = 0.75, MAX_PTS = 300, TQDM_LAB = 'Matching'):
@@ -152,7 +236,7 @@ def init_poses(nodes, comp_edges, thr = 3, root=None):
                 q.append(new)
     return P, tree
 
-def match_pair(a, b, ratio=0.75, n_min=50, thr = 3):
+def match_pair(a, b, ratio=0.75, n_min=50, thr = 3, img_a = None, img_b = None):
     '''Take the pairs and use the BF matcher'''
     #--------------------------------
     
@@ -171,6 +255,21 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3):
     pa = a["pts"][[g.queryIdx for g in good]]
     pb = b["pts"][[g.trainIdx for g in good]]
 
+
+    # ma, mb = pick_correspondences(img_a, img_b)
+    # if len(ma) > 0:
+    #     # IMPORTANT: your descriptors' pts are centred, so shift
+    #     ha, wa = img_a.shape[:2]
+    #     hb, wb = img_b.shape[:2]
+    #     pa = ma - [wa / 2, ha / 2]
+    #     pb = mb - [wb / 2, hb / 2]
+    #     thr = 100
+    #     n_min = 1
+    #     # pa = np.vstack([pa, ma]).astype(np.float32)
+    #     # pb = np.vstack([pb, mb]).astype(np.float32)
+    #     print(f"[manual] {len(ma)} extra pairs injected "
+    #           f"({len(pa)} total)")
+    
     H, inl = cv.findHomography(pa, pb, cv.RANSAC, ransacReprojThreshold=thr, maxIters=5000, confidence=0.99)
 
     if H is None or inl.sum() < n_min:
@@ -179,32 +278,30 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3):
 
     return H/H[2,2], pa[inl.ravel().astype(bool)], pb[inl.ravel().astype(bool)]
 
-def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
-    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False):
-    ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
+def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
+    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0.):
 
-    if not redo:
-        if os.path.exists(out_dir / (Path(path).stem + ".npz")):
-            return None
-
-    # Create a SIFT operator
+        # Create a SIFT operator
     sift = cv.SIFT_create(contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
         sigma=sigma, nOctaveLayers=nOctaveLayers, nfeatures=nfeatures)
 
     # Create CLAHE Operator
     clahe = cv.createCLAHE(clipLimit=clipLimit, tileGridSize=tileGridSize)
 
-    # Open image
-    img = cv.imread(path, cv.IMREAD_GRAYSCALE)
-    h, w = img.shape
-
     # Intrinsics
+    h, w = img.shape[:2]
     K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
     dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
 
-    # Undistort and resize
+    # Undistort (single channel is fine)
     img = cv.undistort(img, K, dist)
+
+    # Resize
     img_down = cv.resize(img, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+
+    # 3. High-Pass Filter (Suppress moving seagrass, enhance rocks)
+    blur = cv.GaussianBlur(img_down, (0, 0), sigmaX=15, borderType=cv.BORDER_REFLECT) # Tune sigma based on scale
+    img_down = cv.addWeighted(img_down, 1.5, blur, -0.5, 0)
 
     # CLAHE
     img_down = clahe.apply(img_down)
@@ -225,5 +322,154 @@ def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold
     octaves = np.int32([k.octave for k in kp])
     classes = np.int32([k.class_id for k in kp])
 
+    return pts, sizes, angles, responses, octaves, classes, des
+
+def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
+    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False, imgs_tocheck = ['B']):
+    ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
+
+    if not redo:
+        if os.path.exists(out_dir / (Path(path).stem + ".npz")):
+            return None
+
+
+    pts, sizes, angles, responses, octaves, classes, des = [], [], [], [], [], [], []
+    for img_type in imgs_tocheck:
+        
+        if img_type ==  'B':
+            img = cv.imread(path, cv.IMREAD_COLOR)
+            img = img[:, :, 0].copy()
+
+        if img_type ==  'G':
+            img = cv.imread(path, cv.IMREAD_COLOR)
+            img = img[:, :, 1].copy()
+
+        if img_type ==  'R':
+            img = cv.imread(path, cv.IMREAD_COLOR)
+            img = img[:, :, 2].copy()
+
+        if img_type ==  'GW':
+            img = cv.imread(path, cv.IMREAD_COLOR)
+            avg_b, avg_g, avg_r = np.mean(img[:,:,0]), np.mean(img[:,:,1]), np.mean(img[:,:,2])
+            avg = (avg_b + avg_g + avg_r) / 3.0
+
+            img[:,:,0] = np.clip(img[:,:,0] * (avg / avg_b), 0, 255)
+            img[:,:,1] = np.clip(img[:,:,1] * (avg / avg_g), 0, 255)
+            img[:,:,2] = np.clip(img[:,:,2] * (avg / avg_r), 0, 255)
+
+            img = cv.cvtColor(img.astype(np.uint8), cv.COLOR_BGR2GRAY)
+
+        if img_type == 'GRAY':
+            img = cv.imread(path, cv.IMREAD_GRAYSCALE)
+
+        res = transform_and_getKP(img, nfeatures=nfeatures, 
+            contrastThreshold=contrastThreshold, 
+            edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
+            clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
+
+        # Append directly (res elements should be np.arrays)
+        pts.append(res[0])
+        sizes.append(res[1])
+        angles.append(res[2])
+        responses.append(res[3])
+        octaves.append(res[4])
+        classes.append(res[5])
+        des.append(res[6])
+
+    # Concatenate all results
+    pts = np.vstack(pts)
+    sizes = np.concatenate(sizes)
+    angles = np.concatenate(angles)
+    responses = np.concatenate(responses)
+    octaves = np.concatenate(octaves)
+    classes = np.concatenate(classes)
+    des = np.vstack(des)
+
     np.savez_compressed(out_dir / (Path(path).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
         angles=angles, responses=responses, octaves=octaves, classes=classes)
+
+def extract_bypair(path_A, path_B, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
+    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False):
+    ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
+
+    if not redo:
+        if os.path.exists(out_dir / (Path(path_A).stem + ".npz")) and os.path.exists(out_dir / (Path(path_B).stem + ".npz")):
+            return None
+
+    # Create a SIFT operator
+    sift = cv.SIFT_create(contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
+        sigma=sigma, nOctaveLayers=nOctaveLayers, nfeatures=nfeatures)
+
+    # Create CLAHE Operator
+    clahe = cv.createCLAHE(clipLimit=clipLimit, tileGridSize=tileGridSize)
+
+    # Open image A
+    img_A = cv.imread(path_A, cv.IMREAD_GRAYSCALE)
+    h, w = img_A.shape
+
+    # Intrinsics
+    K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
+    dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
+
+    # Undistort
+    img_A = cv.undistort(img_A, K, dist)
+
+    # Open image B
+    img_B = cv.imread(path_B, cv.IMREAD_GRAYSCALE)
+    # Undistort
+    img_B = cv.undistort(img_B, K, dist)
+
+    # Histo matching B to A
+    img_A = exposure.match_histograms(img_A, img_B)
+    img_A = img_A.astype('uint8')
+
+    # Resize A
+    img_down_A = cv.resize(img_A, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    # CLAHE
+    img_down_A = clahe.apply(img_down_A)
+
+    # Resize B
+    img_down_B = cv.resize(img_B, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    # CLAHE
+    img_down_B = clahe.apply(img_down_B)
+
+    # create a mask
+    valid = cv.undistort(np.full((h, w), 255, np.uint8), K, dist)   # 0 where there is no data
+    mask = cv.resize(valid, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    mask = cv.erode((mask > 250).astype(np.uint8) * 255, np.ones((9, 9), np.uint8))
+    
+    # Detect KP
+    kp, des = sift.detectAndCompute(img_down_A, mask)
+
+    h, w = img_down_A.shape
+    pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
+    sizes = np.float32([k.size for k in kp])
+    angles = np.float32([k.angle for k in kp])
+    responses = np.float32([k.response for k in kp])
+    octaves = np.int32([k.octave for k in kp])
+    classes = np.int32([k.class_id for k in kp])
+
+    np.savez_compressed(out_dir / (Path(path_A).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
+        angles=angles, responses=responses, octaves=octaves, classes=classes)
+
+    pts_A = pts
+    des_A = des
+
+    # Detect KP
+    kp, des = sift.detectAndCompute(img_down_B, mask)
+
+    h, w = img_down_B.shape
+    pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
+    sizes = np.float32([k.size for k in kp])
+    angles = np.float32([k.angle for k in kp])
+    responses = np.float32([k.response for k in kp])
+    octaves = np.int32([k.octave for k in kp])
+    classes = np.int32([k.class_id for k in kp])
+
+    np.savez_compressed(out_dir / (Path(path_B).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
+        angles=angles, responses=responses, octaves=octaves, classes=classes)
+
+    pts_B = pts
+    des_B = des
+
+    return pts_A, des_A, pts_B, des_B

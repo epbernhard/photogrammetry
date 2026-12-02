@@ -7,7 +7,7 @@ import numpy as np
 from tqdm import tqdm
 
 # ---------------------------------------------------------------- settings
-OUT_SCALE = 0.5          # scale of the mosaic relative to the full-resolution photos (try 0.25 first)
+OUT_SCALE = 0.2          # scale of the mosaic relative to the full-resolution photos (try 0.25 first)
 COLOR = True
 MODE = "average"         # "average": weighted average of all overlapping images, "nadir": pixel from the image where it is closest to its centre
 MAX_GB = 16              # refuse to allocate more than this for the mosaic buffers
@@ -18,8 +18,8 @@ if __name__ == "__main__":
     # ---- paths
     PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_S2"
-    OUT_PATH = PROJECT_PATH / "OUT_S2"
+    IMG_PATH = IN_PATH / "IMGS_S4"
+    OUT_PATH = PROJECT_PATH / "OUT_S4"
     OUT_MOS = OUT_PATH / "mosaic"
     OUT_MOS.mkdir(parents=True, exist_ok=True)
 
