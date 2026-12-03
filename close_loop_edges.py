@@ -187,7 +187,7 @@ def plot_homog():
 
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
-    plot = True
+    plot = False
     plt.ion()
 
     # PATH

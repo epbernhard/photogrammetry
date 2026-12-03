@@ -148,7 +148,7 @@ if __name__ == "__main__":
     N_chains = None
     rng = np.random.default_rng(0)
     
-    plot = True
+    plot = False
     if plot:
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
