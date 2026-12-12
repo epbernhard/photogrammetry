@@ -121,7 +121,7 @@ if __name__ == "__main__":
     stems = D['stems']
     
     N_STEMS = len(stems)
-    THR_PIX = 3
+    THR_PIX = 5
     OFFSETS_MAX = 4
 
     comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)

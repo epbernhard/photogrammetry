@@ -136,8 +136,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "_IMGS"
-    OUT_PATH = PROJECT_PATH / f"_OUT"
+    IMG_PATH = IN_PATH / "IMGS_S1"
+    OUT_PATH = PROJECT_PATH / f"OUT_S1"
     OUT_PATH.mkdir(parents=True, exist_ok=True)
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_FEATURES.mkdir(parents=True, exist_ok=True)
@@ -148,7 +148,7 @@ if __name__ == "__main__":
     N_chains = None
     rng = np.random.default_rng(0)
     
-    plot = False
+    plot = True
     if plot:
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
@@ -173,16 +173,16 @@ if __name__ == "__main__":
         k1 = 0.
     
     # Params matching
-    MIN_PTS = 15
-    MIN_PTS_12 = 15
-    SCALE = 0.2
+    MIN_PTS = 50
+    MIN_PTS_12 = 30
+    SCALE = 0.5
     OFFSETS_MAX = 4
     OFF_JUMP_MAX = 5
     ISOL_NUMBER_MAX = 10
-    THR_PIX = 5
-    RATIO = 0.8
-    MAX_PTS = 300
-    nfeatures = 1000
+    THR_PIX = 10
+    RATIO = 0.75
+    MAX_PTS = 100
+    nfeatures = 0
     contrastThreshold = 0.05
     edgeThreshold = 10
     sigma = 3.6
@@ -194,11 +194,11 @@ if __name__ == "__main__":
     [extract(IMG_PATH / img, OUT_DIR_FEATURES, 
         nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, sigma=sigma, 
         nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, scale = SCALE, 
-        f_full = f_full, k1 = k1, redo = False, imgs_tocheck=['B']) for img in tqdm(img_files, desc="Feature Extraction")]
+        f_full = f_full, k1 = k1, redo = True, imgs_tocheck=['B']) for img in tqdm(img_files, desc="Feature Extraction")]
 
 
     # MATCHING
-    if os.path.exists(OUT_DIR_EDGES / "_edges.pkl"):
+    if os.path.exists(OUT_DIR_EDGES / "edges.pkl"):
         with open(OUT_DIR_EDGES / "edges.pkl", "rb") as fh:
             D = pickle.load(fh)
         edges = D['edges']
@@ -247,30 +247,7 @@ if __name__ == "__main__":
                 else:
                     _MIN_PTS = MIN_PTS
 
-                # pts_A, des_A, pts_B, des_B = extract_bypair(IMG_PATH / f"{stems[i]}.JPG", IMG_PATH / f"{stems[j]}.JPG", OUT_DIR_FEATURES, 
-                #     nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, sigma=sigma, 
-                #     nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, scale = SCALE, 
-                #     f_full = f_full, k1 = k1, redo = True)
-                # A = {"pts":pts_A, "des":des_A}
-                # B = {"pts":pts_B, "des":des_B}
-                # print(len(A['pts']))
-                # print(len(B['pts']))
-
-
-                # img_a = cv.imread(IMG_PATH / (stems[i] + ".JPG"), cv.IMREAD_GRAYSCALE)
-                # h, w = img_a.shape[:2]
-                # K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
-                # dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
-                # img_a = cv.undistort(img_a, K, dist)
-                # img_a = cv.resize(img_a, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
-
-                # img_b = cv.imread(IMG_PATH / (stems[j] + ".JPG"), cv.IMREAD_GRAYSCALE)
-                # img_b = cv.undistort(img_b, K, dist)
-                # img_b = cv.resize(img_b, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
-
-                # print(f"{stems[i], stems[j]}")
-
-                res = match_pair(A, B, ratio = RATIO, n_min = _MIN_PTS, thr = THR_PIX, img_a = None, img_b = None)
+                res = match_pair(A, B, ratio = RATIO, n_min = _MIN_PTS, thr = THR_PIX)
 
                 if res is None:
                     failed.append((i, j))
@@ -286,6 +263,7 @@ if __name__ == "__main__":
 
                 edges.append((i, j, pi, pj, H))
                 info.append((i, j, len(pi)))
+
 
         # Construct a Graph
         comp, sizes, _, _, _ = get_graph(edges, N_STEMS)
@@ -309,7 +287,6 @@ if __name__ == "__main__":
                 LAST_CHANCE = True
                 continue
                 
-
             iso = np.where(sizes[comp] == np.unique(sizes)[isol_number])[0]
             iso_stems += [str(stems[i]) for i in iso]
 
@@ -319,7 +296,7 @@ if __name__ == "__main__":
             iso_stems = [str(stems[i]) for i in iso]
 
         if N_chains == -99.:
-            isol_number -= 1
+            N_chains = sizes[sizes > valid_group_min].shape[0]
             break
 
         if np.unique(sizes).shape == 1 and np.unique(sizes)[0] == 1:
@@ -330,13 +307,15 @@ if __name__ == "__main__":
             valid_group_min = 0
             print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: 0, N_links: {len(edges)}")
         else:
-            N_chains = sizes[sizes > np.unique(sizes)[isol_number]].shape[0]
-            valid_group_min = int(np.unique(sizes)[isol_number])
-            print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {int(np.unique(sizes)[isol_number])}, N_links: {len(edges)}")        
+            valid_group_min = min([ISOL_NUMBER_MAX, np.unique(sizes)[isol_number]])
+            N_chains = sizes[sizes > valid_group_min].shape[0]
+            print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {valid_group_min}, N_links: {len(edges)}")        
 
     edges = sorted(edges, key=lambda e: (e[0], e[1]))
     info = sorted(info, key=lambda e: (e[0], e[1]))
     failed = sorted(failed, key=lambda e: (e[0], e[1]))
+
+    print(f"\n------\nN_chains: {N_chains}, Jump offset: {OFF_JUMP}, Size group ignore: {valid_group_min}, N_links: {len(edges)}")
 
     # save for the second pass (overlap_map.py / re-matching)
     with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 

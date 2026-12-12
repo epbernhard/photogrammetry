@@ -72,8 +72,8 @@ def build_mosaic(img1, img2, H_pix, blend="average"):
     x_min, y_min = np.floor(all_pts.min(axis=0)).astype(int)
     x_max, y_max = np.ceil(all_pts.max(axis=0)).astype(int)
     W, Hc = int(x_max - x_min), int(y_max - y_min)
-    if W * Hc > 35 * max(w1 * h1, w2 * h2):
-        raise ValueError(f"Canvas {W}x{Hc} is implausibly large, the transform is probably degenerate for {W * Hc/max(w1 * h1, w2 * h2)}.")
+    if W * Hc > 80 * max(w1 * h1, w2 * h2):
+        print(f"Canvas {W}x{Hc} is implausibly large, the transform is probably degenerate for {W * Hc/max(w1 * h1, w2 * h2)}.")
 
     T = np.array([[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], np.float64)
     M1, M2 = T, T @ Hinv
@@ -187,14 +187,14 @@ def plot_homog():
 
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
-    plot = False
+    plot = True
     plt.ion()
 
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "_IMGS"
-    OUT_PATH = PROJECT_PATH / f"_OUT"
+    IMG_PATH = IN_PATH / "IMGS_S2"
+    OUT_PATH = PROJECT_PATH / f"OUT_S2"
     OUT_DIR_FEATURES = (OUT_PATH / "features")
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
@@ -202,14 +202,14 @@ if __name__ == "__main__":
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
 
-    MIN_PTS = 15
-    THR_PIX = 5
-    RATIO = 0.8
-    MAX_PTS = 300
-    TOL = 0.3
+    MIN_PTS = 50
+    THR_PIX = 10
+    RATIO = 0.75
+    MAX_PTS = 100
+    TOL = 0.1
     N_LEFT = 10
     OFF_JUMP_MAX = 5
-    SCALE = 0.2
+    SCALE = 0.3
 
     # Get the edges
     with open(OUT_DIR_EDGES / "edges.pkl", "rb") as fh:
@@ -218,13 +218,15 @@ if __name__ == "__main__":
     info = D['info']
     failed = D['failed']
     stems = D['stems']
-    ignored = D['ignored']
-    valid_group_min = D['valid_group_min']
 
     N_STEMS = len(stems)
 
     done = {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in info}
     done |= {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in failed}
+
+
+    pdb.set_trace()
+
 
     N_EDGES = -99.
     while len(edges) != N_EDGES:
@@ -232,9 +234,12 @@ if __name__ == "__main__":
         N_EDGES = len(edges)
         comp, sizes, _, _, _ = get_graph(edges, N_STEMS)
 
+        # import pdb
+        # pdb.set_trace()
+
         # CLOSE LOOP BY ANGLE
         # Get rid of shortest comp
-        valid_comp_idx = np.where(sizes > valid_group_min)[0]
+        valid_comp_idx = np.where(sizes > 10)[0]
         valid_comp = [int(_comp) for _comp in comp if _comp in valid_comp_idx]
 
         # turns, found separately inside each component (each has its own angle gauge)
@@ -295,7 +300,7 @@ if __name__ == "__main__":
         comp, sizes, _, _, _ = get_graph(edges, N_STEMS)
 
         # Get rid of shortest comp
-        valid_comp_idx = np.where(sizes > D['valid_group_min'])[0]
+        valid_comp_idx = np.where(sizes > 10)[0]
         valid_comp = [int(_comp) for _comp in comp if _comp in valid_comp_idx]
 
         main_comp = int(np.bincount(valid_comp).argmax())
@@ -345,7 +350,7 @@ if __name__ == "__main__":
 
         # Get the tree and the position X, Y in this tree
         root = choose_root(nodes, comp_edges)
-        P, tree = init_poses(nodes, comp_edges, thr = THR_PIX, root = root)   # the largest component, as in your else branch
+        P, tree = init_poses(nodes, comp_edges, thr = 100, root = root)   # the largest component, as in your else branch
         keys = np.array(sorted(P))
         XY = np.array([P[k][:2, 2] for k in keys])
         tree = cKDTree(XY)
@@ -353,7 +358,7 @@ if __name__ == "__main__":
         # get images with only edges along the branch (weak)
         strong = {int(x) for e in edges if abs(e[0] - e[1]) > OFF_JUMP_MAX for x in (e[0], e[1])}
         in_graph = {int(x) for e in edges for x in (e[0], e[1])}
-        weak_imgs = sorted(k for k in (in_graph - strong) if k in P and stems[k] not in ignored)
+        weak_imgs = sorted(k for k in (in_graph - strong) if k in P and stems[k])
 
         # build a KNN neighbour candidate of weak images
         candidates = []
@@ -393,18 +398,18 @@ if __name__ == "__main__":
         done = {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in info}
         done |= {(min(int(e[0]), int(e[1])), max(int(e[0]), int(e[1]))) for e in failed}
 
+    comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
+    N_chains = len(sizes[sizes > 10])
+    print(f"\n------\nN_chains: {N_chains}, Size group ignore: {10}, N_links: {len(edges)}")
 
     if plot:
-        comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
-
         root = choose_root(nodes, comp_edges)
-        P0, tree = init_poses(nodes, comp_edges, thr = THR_PIX, root = root)
+        P0, tree = init_poses(nodes, comp_edges, thr = 100, root = root)
         plot_init(P0, tree, comp_edges, arrow=150)
-
 
     with open(OUT_DIR_EDGES / "edges.pkl", "wb") as fh: 
         pickle.dump({"stems": stems, "edges": edges, "info": info, 
-            "failed": failed, "ignored": ignored, "valid_group_min":D['valid_group_min'] }, fh)
+            "failed": failed}, fh)
 
 
 

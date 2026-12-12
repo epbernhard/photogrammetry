@@ -164,7 +164,7 @@ def branch_fraction(frames):
     f = np.array(frames, float)
     return (f - f[0]) / max(f[-1] - f[0], 1)
 
-def detect_jumps(x, y, w=8, thresh=0.5, merge=10):
+def detect_jumps(x, y, w=5, thresh=0.5, merge=50):
     """
     w      : half-window (points) used to estimate the level before/after
     thresh : minimum level change to count as a jump (tune to your data)
@@ -299,9 +299,13 @@ def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThresho
     # Resize
     img_down = cv.resize(img, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
 
-    # 3. High-Pass Filter (Suppress moving seagrass, enhance rocks)
-    blur = cv.GaussianBlur(img_down, (0, 0), sigmaX=15, borderType=cv.BORDER_REFLECT) # Tune sigma based on scale
-    img_down = cv.addWeighted(img_down, 1.5, blur, -0.5, 0)
+    # High-pass filter
+    blur = cv.GaussianBlur(img_down, (0, 0), sigmaX=30, borderType=cv.BORDER_REFLECT) # Tune sigma based on scale
+    img_down = cv.addWeighted(img_down, 1.0, blur, -1.0, 128)
+
+    # Add gain
+    gain = 3.0
+    img_down = cv.addWeighted(img_down, gain, blur, -gain, 128)
 
     # CLAHE
     img_down = clahe.apply(img_down)
@@ -313,6 +317,9 @@ def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThresho
     
     # Detect KP
     kp, des = sift.detectAndCompute(img_down, mask)
+    # vis = cv.drawKeypoints(img_down, kp, None, color=(0, 255, 0),flags=cv.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)   
+    # plt.ion()
+    # plt.imshow(vis)
 
     h, w = img_down.shape
     pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
@@ -330,8 +337,8 @@ def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold
 
     if not redo:
         if os.path.exists(out_dir / (Path(path).stem + ".npz")):
-            return None
-
+            _D = np.load(out_dir / (Path(path).stem + ".npz"))
+            return _D["pts"], _D["des"]
 
     pts, sizes, angles, responses, octaves, classes, des = [], [], [], [], [], [], []
     for img_type in imgs_tocheck:
@@ -388,6 +395,8 @@ def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold
     np.savez_compressed(out_dir / (Path(path).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
         angles=angles, responses=responses, octaves=octaves, classes=classes)
 
+    return pts, des
+
 def extract_bypair(path_A, path_B, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
     clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False):
     ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
@@ -395,81 +404,38 @@ def extract_bypair(path_A, path_B, out_dir, nfeatures=3000, contrastThreshold=0.
     if not redo:
         if os.path.exists(out_dir / (Path(path_A).stem + ".npz")) and os.path.exists(out_dir / (Path(path_B).stem + ".npz")):
             return None
-
-    # Create a SIFT operator
-    sift = cv.SIFT_create(contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
-        sigma=sigma, nOctaveLayers=nOctaveLayers, nfeatures=nfeatures)
-
-    # Create CLAHE Operator
-    clahe = cv.createCLAHE(clipLimit=clipLimit, tileGridSize=tileGridSize)
-
+    
     # Open image A
-    img_A = cv.imread(path_A, cv.IMREAD_GRAYSCALE)
-    h, w = img_A.shape
-
-    # Intrinsics
-    K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
-    dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
-
-    # Undistort
-    img_A = cv.undistort(img_A, K, dist)
+    img_A = cv.imread(path_A, cv.IMREAD_COLOR)
+    img_A = img_A[:, :, 0].copy()
 
     # Open image B
-    img_B = cv.imread(path_B, cv.IMREAD_GRAYSCALE)
-    # Undistort
-    img_B = cv.undistort(img_B, K, dist)
-
+    img_B = cv.imread(path_B, cv.IMREAD_COLOR)
+    img_B = img_B[:, :, 0].copy()
+   
     # Histo matching B to A
     img_A = exposure.match_histograms(img_A, img_B)
     img_A = img_A.astype('uint8')
 
-    # Resize A
-    img_down_A = cv.resize(img_A, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
-    # CLAHE
-    img_down_A = clahe.apply(img_down_A)
+    res_A = transform_and_getKP(img_A, nfeatures=nfeatures, 
+            contrastThreshold=contrastThreshold, 
+            edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
+            clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
 
-    # Resize B
-    img_down_B = cv.resize(img_B, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
-    # CLAHE
-    img_down_B = clahe.apply(img_down_B)
+    np.savez_compressed(out_dir / (Path(path_A).stem + ".npz"), pts=res_A[0], des=res_A[6], sizes=res_A[1], 
+        angles=res_A[2], responses=res_A[3], octaves=res_A[4], classes=res_A[5])
 
-    # create a mask
-    valid = cv.undistort(np.full((h, w), 255, np.uint8), K, dist)   # 0 where there is no data
-    mask = cv.resize(valid, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
-    mask = cv.erode((mask > 250).astype(np.uint8) * 255, np.ones((9, 9), np.uint8))
-    
-    # Detect KP
-    kp, des = sift.detectAndCompute(img_down_A, mask)
+    res_B = transform_and_getKP(img_B, nfeatures=nfeatures, 
+        contrastThreshold=contrastThreshold, 
+        edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
+        clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
 
-    h, w = img_down_A.shape
-    pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
-    sizes = np.float32([k.size for k in kp])
-    angles = np.float32([k.angle for k in kp])
-    responses = np.float32([k.response for k in kp])
-    octaves = np.int32([k.octave for k in kp])
-    classes = np.int32([k.class_id for k in kp])
+    np.savez_compressed(out_dir / (Path(path_B).stem + ".npz"), pts=res_B[0], des=res_B[6], sizes=res_B[1], 
+        angles=res_B[2], responses=res_B[3], octaves=res_B[4], classes=res_B[5])
 
-    np.savez_compressed(out_dir / (Path(path_A).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
-        angles=angles, responses=responses, octaves=octaves, classes=classes)
-
-    pts_A = pts
-    des_A = des
-
-    # Detect KP
-    kp, des = sift.detectAndCompute(img_down_B, mask)
-
-    h, w = img_down_B.shape
-    pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
-    sizes = np.float32([k.size for k in kp])
-    angles = np.float32([k.angle for k in kp])
-    responses = np.float32([k.response for k in kp])
-    octaves = np.int32([k.octave for k in kp])
-    classes = np.int32([k.class_id for k in kp])
-
-    np.savez_compressed(out_dir / (Path(path_B).stem + ".npz"), pts=pts, des=des, sizes=sizes, 
-        angles=angles, responses=responses, octaves=octaves, classes=classes)
-
-    pts_B = pts
-    des_B = des
+    pts_A = res_A[0]
+    des_A = res_A[6]
+    pts_B = res_B[0]
+    des_B = res_B[6]
 
     return pts_A, des_A, pts_B, des_B
