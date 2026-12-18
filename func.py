@@ -8,114 +8,96 @@ from scipy.ndimage import binary_dilation, label
 from collections import deque
 from tqdm import tqdm
 from skimage import exposure
+import json
+from collections import Counter
 
-# module-level state so callbacks can mutate it
-_state = {
-    "pts_a": [], "pts_b": [], "pending": None,   # pending = (which, x, y)
-    "cols": 0, "h": 0,
-}
+import sys
+sys.path.append('./accelerated_features')  # Path to the cloned folder
 
-def _on_mouse(event, x, y, flags, param):
-    if event != cv.EVENT_LBUTTONDOWN:
-        return
-    st = _state
-    if x < st["cols"]:
-        st["pending"] = ("a", x, y)          # clicked on image A
-    else:
-        # clicked on image B: only valid if we have an A point waiting
-        if st["pending"] is None or st["pending"][0] != "a":
-            return
-        _, xa, ya = st["pending"]
-        st["pts_a"].append((xa, ya))
-        st["pts_b"].append((x - st["cols"], y))
-        st["pending"] = None
+from modules.xfeat import XFeat
 
-def pick_correspondences(img_a, img_b, title="click: A then B | u=undo | r=reset | q=done"):
-    """
-    img_a, img_b : uint8 grayscale (or BGR) images, same height preferred.
-    Returns (pts_a, pts_b) as float32 arrays of shape (n,2) in *pixel* coords.
-    """
-    st = _state
-    st.update({"pts_a": [], "pts_b": [], "pending": None})
+def match_cand(candidates, IMG_PATH, stems, OUT_DIR_FEATURES, N_MIN, N_MIN_12, K, DIST, SCALE, THR_PIX, RATIO, MAX_PTS,
+    edges = [], failed = [], info = [], 
+    nfeatures=0, contrastThreshold=0.05, edgeThreshold=10, sigma=3.6, top_k = 2000, star = False,
+    nOctaveLayers=3, clipLimit=3, tileGridSize=(4,4), redo=False, imgs_tocheck=['B'], TQDM_DESC = None, ANGLE = [0]):
 
-    # resize both to the same height so clicks line up nicely
-    h = max(img_a.shape[0], img_b.shape[0])
-    def fit(im):
-        s = h / im.shape[0]
-        return cv.resize(im, None, fx=s, fy=s, interpolation=cv.INTER_AREA)
-    a, b = fit(img_a), fit(img_b)
-
-    st["cols"] = a.shape[1]
-    st["h"] = h
-
-    cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
-    cv.setMouseCallback(title, _on_mouse)
-
-    while True:
-        # draw overlay
-        canvas = np.hstack([a, b])
-        if canvas.ndim == 2:
-            canvas = cv.cvtColor(canvas, cv.COLOR_GRAY2BGR)
-
-        for k, (pa, pb) in enumerate(zip(st["pts_a"], st["pts_b"])):
-            c = (0, 255, 0)
-            cv.circle(canvas, (pa[0], pa[1]), 4, c, -1)
-            cv.circle(canvas, (pb[0] + st["cols"], pb[1]), 4, c, -1)
-            cv.putText(canvas, str(k), (pa[0] + 5, pa[1] - 5),
-                       cv.FONT_HERSHEY_SIMPLEX, 0.4, c, 1)
-            cv.putText(canvas, str(k), (pb[0] + st["cols"] + 5, pb[1] - 5),
-                       cv.FONT_HERSHEY_SIMPLEX, 0.4, c, 1)
-
-        if st["pending"] is not None:
-            _, xa, ya = st["pending"]
-            cv.drawMarker(canvas, (xa, ya), (0, 0, 255),
-                          cv.MARKER_CROSS, 12, 1)
-
-        cv.putText(canvas, f"pairs: {len(st['pts_a'])}  |  {title}",
-                   (10, 20), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
-        cv.imshow(title, canvas)
-
-        key = cv.waitKey(20) & 0xFF
-        if key == ord("q"):
-            break
-        elif key == ord("u") and st["pts_a"]:
-            st["pts_a"].pop(); st["pts_b"].pop()
-        elif key == ord("r"):
-            st.update({"pts_a": [], "pts_b": [], "pending": None})
-
-    cv.destroyWindow(title)
-
-    # undo the fit() scaling so points are in the original image frames
-    sa = img_a.shape[0] / h
-    sb = img_b.shape[0] / h
-    pa = np.array(st["pts_a"], np.float32) * sa
-    pb = np.array(st["pts_b"], np.float32) * sb
-    return pa, pb
-
-def match_cand(candidates, PATH, stems, done = [], MIN_PTS = 20, 
-    THR_PIX = 3, RATIO = 0.75, MAX_PTS = 300, TQDM_LAB = 'Matching'):
-    
-    edges, info, failed  = [], [], []
     rng = np.random.default_rng(0)
-    for cand in tqdm(candidates, desc=TQDM_LAB):
+    xfeat = XFeat()
 
-        i = cand[0]
-        j = cand[1]
+    for cand in tqdm(candidates, desc=TQDM_DESC):
 
-        if (min(i, j), max(i, j)) in done: continue
+        i, j = cand
+        # print(f"{stems[i]}--{stems[j]}")
 
-        _D = np.load(PATH / f"{stems[i]}.npz")
-        _A = {"pts":_D["pts"], "des":_D["des"]}
-        _D = np.load(PATH / f"{stems[j]}.npz")
-        _B = {"pts":_D["pts"], "des":_D["des"]}
+        if abs(i - j) ==  1:
+            _N_MIN = N_MIN_12
+        else:
+            _N_MIN = N_MIN
 
-        res = match_pair(_A, _B, ratio = RATIO, n_min = MIN_PTS, thr = THR_PIX)
+        img_A = cv.imread(IMG_PATH / f"{stems[i]}.JPG", cv.IMREAD_COLOR)
+        img_A = cv.undistort(img_A, K, DIST) # DO NOT REMOVE
+        img_A = cv.resize(img_A, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
+        h, w = img_A.shape[:2]
 
-        if res is None:
-            failed.append((i, j))
-            continue
+        img_B = cv.imread(IMG_PATH / f"{stems[j]}.JPG", cv.IMREAD_COLOR)
+        img_B = cv.undistort(img_B, K, DIST)
+        img_B = cv.resize(img_B, None, fx=SCALE, fy=SCALE, interpolation=cv.INTER_AREA)
 
-        H, pi, pj = res
+        for ang in ANGLE:
+            Minv = None
+            if ang != 0:
+                M = cv.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)          # positive angle = counter-clockwise in OpenCV
+                c, s = abs(M[0, 0]), abs(M[0, 1])
+                nw, nh = int(round(h * s + w * c)), int(round(h * c + w * s))
+                M[0, 2] += nw / 2 - w / 2
+                M[1, 2] += nh / 2 - h / 2
+                img_B_rot = cv.warpAffine(img_B, M, (nw, nh), flags=cv.INTER_LINEAR)
+                Minv = cv.invertAffineTransform(M)
+            else:
+                img_B_rot = img_B.copy()
+
+            if star:
+                pa, pb = xfeat.match_xfeat_star(img_A, img_B_rot, top_k = top_k) # IA matching
+            else:
+                pa, pb = xfeat.match_xfeat(img_A, img_B_rot, top_k = top_k) # IA matching
+
+            if Minv is not None: # remove the artificial rotation: back to the ORIGINAL image B
+                pb = cv.transform(pb.reshape(-1, 1, 2), Minv).reshape(-1, 2)
+
+            pi = pa - np.array([w/2., h/2.]) # Centered coordinate
+            pj = pb - np.array([w/2., h/2.])
+            H, inl = cv.findHomography(pi, pj, cv.RANSAC, ransacReprojThreshold=THR_PIX, maxIters=10000, confidence=0.99)
+            pi = pi[inl.ravel().astype(bool)]
+            pj = pj[inl.ravel().astype(bool)]
+
+            if inl.sum() > N_MIN:
+                break
+
+        if H is None or inl.sum() < _N_MIN:
+
+            pts_A, des_A = extract(IMG_PATH / f"{stems[i]}.JPG", OUT_DIR_FEATURES, 
+                nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
+                sigma=sigma, nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, 
+                scale = SCALE, K = K, DIST = DIST, redo = False, imgs_tocheck=['B'])
+            pts_B, des_B = extract(IMG_PATH / f"{stems[j]}.JPG", OUT_DIR_FEATURES, 
+                nfeatures=nfeatures, contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
+                sigma=sigma, nOctaveLayers=nOctaveLayers, clipLimit=clipLimit, tileGridSize=tileGridSize, 
+                scale = SCALE, K = K, DIST = DIST, redo = False, imgs_tocheck=['B'])
+            A = {"pts":pts_A, "des":des_A}
+            B = {"pts":pts_B, "des":des_B}
+            res = match_pair(A, B, ratio = RATIO, n_min = _N_MIN, thr = THR_PIX)
+
+            if res is None:
+                # print(f"{stems[i]}--{stems[j]}: FAILED")
+                failed.append((i, j))
+                continue
+            
+            H, pi, pj = res
+            # print(f"{stems[i]}--{stems[j]}: PASSED NON-IA")
+
+        # else:
+        #     print(f"{stems[i]}--{stems[j]}: PASSED IA")
+
         if len(pi) > MAX_PTS:
             sel = rng.choice(len(pi), MAX_PTS, replace=False)
             pi, pj = pi[sel], pj[sel]
@@ -124,7 +106,6 @@ def match_cand(candidates, PATH, stems, done = [], MIN_PTS = 20,
         info.append((i, j, len(pi)))
 
     return edges, info, failed
-
 
 def get_graph(edges, N_STEMS):
 
@@ -146,25 +127,53 @@ def get_angle(H, x, y):
     b = (J[1, 0] - J[0, 1]) / 2          # s*sin(theta)
     return np.arctan2(b, a)
 
-def fraction_candidates(branches, tol=0.10, reverse=True):
+def fraction_candidates(branches, tol=0.10, reverse=True, N_MAX=None, rng=None):
+    if rng is None:
+        rng = np.random.default_rng(0)
+
     candidates = []
     for k in range(len(branches) - 1):
         A, B = branches[k], branches[k + 1]
         if len(A) == 0 or len(B) == 0:
             continue
         tA, tB = branch_fraction(A), branch_fraction(B)
+        B_arr = np.array(B)
         for i, t in zip(A, tA):
             target = 1 - t if reverse else t
-            for j in np.array(B)[np.abs(tB - target) <= tol]:
-                candidates.append((i, int(j)))
+            js = B_arr[np.abs(tB - target) <= tol]
+
+            if len(js) == 0:
+                continue
+            if N_MAX is not None:
+                if len(js) > N_MAX:
+                    js = rng.choice(js, N_MAX, replace=False)
+
+            candidates += [(i, int(j)) for j in js]
     return candidates
+
+# def fraction_candidates(branches, tol=0.10, reverse=True):
+#     candidates = []
+#     for k in range(len(branches) - 1):
+#         A, B = branches[k], branches[k + 1]
+#         if len(A) == 0 or len(B) == 0:
+#             continue
+#         tA, tB = branch_fraction(A), branch_fraction(B)
+#         for i, t in zip(A, tA):
+#             target = 1 - t if reverse else t
+#             for j in np.array(B)[np.abs(tB - target) <= tol]:
+
+#                 import pdb
+#                 pdb.set_trace()
+
+#                 candidates.append((i, int(j)))
+#     return candidates
 
 def branch_fraction(frames):
     """Fraction (0..1) of each frame along its branch, by frame index (time), so gaps don't distort it."""
     f = np.array(frames, float)
     return (f - f[0]) / max(f[-1] - f[0], 1)
 
-def detect_jumps(x, y, w=5, thresh=0.5, merge=50):
+def detect_jumps(x, y, w=10, thresh=0.5, merge=10):
     """
     w      : half-window (points) used to estimate the level before/after
     thresh : minimum level change to count as a jump (tune to your data)
@@ -192,10 +201,6 @@ def detect_jumps(x, y, w=5, thresh=0.5, merge=50):
                 "amplitude": score[idx].max(),
             })
     return events
-
-def footprints(P, w, h):
-    c = np.array([[-w/2, -h/2, 1], [w/2, -h/2, 1], [w/2, h/2, 1], [-w/2, h/2, 1]]).T
-    return {k: (P[k] @ c)[:2].T.astype(np.float32) for k in P}
 
 def choose_root(nodes, comp_edges, far=20, far_bonus=3.0):
     score = {k: 0.0 for k in nodes}
@@ -254,21 +259,6 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3, img_a = None, img_b = None):
 
     pa = a["pts"][[g.queryIdx for g in good]]
     pb = b["pts"][[g.trainIdx for g in good]]
-
-
-    # ma, mb = pick_correspondences(img_a, img_b)
-    # if len(ma) > 0:
-    #     # IMPORTANT: your descriptors' pts are centred, so shift
-    #     ha, wa = img_a.shape[:2]
-    #     hb, wb = img_b.shape[:2]
-    #     pa = ma - [wa / 2, ha / 2]
-    #     pb = mb - [wb / 2, hb / 2]
-    #     thr = 100
-    #     n_min = 1
-    #     # pa = np.vstack([pa, ma]).astype(np.float32)
-    #     # pb = np.vstack([pb, mb]).astype(np.float32)
-    #     print(f"[manual] {len(ma)} extra pairs injected "
-    #           f"({len(pa)} total)")
     
     H, inl = cv.findHomography(pa, pb, cv.RANSAC, ransacReprojThreshold=thr, maxIters=5000, confidence=0.99)
 
@@ -278,8 +268,19 @@ def match_pair(a, b, ratio=0.75, n_min=50, thr = 3, img_a = None, img_b = None):
 
     return H/H[2,2], pa[inl.ravel().astype(bool)], pb[inl.ravel().astype(bool)]
 
+def get_intrinsics(path, h, w, parms=["f_full", "k1"]):
+    with open(path) as fh:
+        intr = json.load(fh)
+    
+    f_full = intr[parms[0]]
+    k1 = intr[parms[1]]
+
+    k = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
+    dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
+    return k, dist
+
 def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
-    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0.):
+    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, K = None, DIST = None):
 
         # Create a SIFT operator
     sift = cv.SIFT_create(contrastThreshold=contrastThreshold, edgeThreshold=edgeThreshold, 
@@ -290,11 +291,12 @@ def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThresho
 
     # Intrinsics
     h, w = img.shape[:2]
-    K = np.array([[f_full, 0, w / 2], [0, f_full, h / 2], [0, 0, 1]])
-    dist = np.array([k1, 0, 0, 0, 0], dtype=np.float64)
+    if K is None:
+        K = np.array([[1, 0, w / 2], [0, 1, h / 2], [0, 0, 1]])
+        DIST = np.array([0, 0, 0, 0, 0], dtype=np.float64)
 
     # Undistort (single channel is fine)
-    img = cv.undistort(img, K, dist)
+    img = cv.undistort(img, K, DIST)
 
     # Resize
     img_down = cv.resize(img, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
@@ -311,15 +313,12 @@ def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThresho
     img_down = clahe.apply(img_down)
 
     # create a mask
-    valid = cv.undistort(np.full((h, w), 255, np.uint8), K, dist)   # 0 where there is no data
+    valid = cv.undistort(np.full((h, w), 255, np.uint8), K, DIST)   # 0 where there is no data
     mask = cv.resize(valid, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
     mask = cv.erode((mask > 250).astype(np.uint8) * 255, np.ones((9, 9), np.uint8))
     
     # Detect KP
     kp, des = sift.detectAndCompute(img_down, mask)
-    # vis = cv.drawKeypoints(img_down, kp, None, color=(0, 255, 0),flags=cv.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)   
-    # plt.ion()
-    # plt.imshow(vis)
 
     h, w = img_down.shape
     pts = np.float32([k.pt for k in kp]) - [w / 2, h / 2]      # centred coordinates
@@ -332,7 +331,7 @@ def transform_and_getKP(img, nfeatures=3000, contrastThreshold=0.05, edgeThresho
     return pts, sizes, angles, responses, octaves, classes, des
 
 def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
-    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False, imgs_tocheck = ['B']):
+    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, K = None, DIST = None, redo = False, imgs_tocheck = ['B']):
     ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
 
     if not redo:
@@ -372,7 +371,7 @@ def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold
         res = transform_and_getKP(img, nfeatures=nfeatures, 
             contrastThreshold=contrastThreshold, 
             edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
-            clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
+            clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, K = K, DIST = DIST)
 
         # Append directly (res elements should be np.arrays)
         pts.append(res[0])
@@ -397,45 +396,97 @@ def extract(path, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold
 
     return pts, des
 
-def extract_bypair(path_A, path_B, out_dir, nfeatures=3000, contrastThreshold=0.05, edgeThreshold=3, sigma=2.3, nOctaveLayers=12, 
-    clipLimit=2.0, tileGridSize=(8,8), scale=0.1, f_full = 1., k1 = 0., redo = False):
-    ''' extract and save the image features using SIFT (kp, des). Centered Coordinates'''
+def tail_nodes(edges, chain_gap, cascade=False):
+    nb = {}
+    for e in edges:
+        i, j = int(e[0]), int(e[1])
+        nb.setdefault(i, set()).add(j)
+        nb.setdefault(j, set()).add(i)
 
-    if not redo:
-        if os.path.exists(out_dir / (Path(path_A).stem + ".npz")) and os.path.exists(out_dir / (Path(path_B).stem + ".npz")):
-            return None
+    def is_tail(k, s):
+        if not s:                                     # lost all its links: unconstrained
+            return True
+        d = [j - k for j in s]
+        one_sided = all(x < 0 for x in d) or all(x > 0 for x in d)
+        return one_sided and max(abs(x) for x in d) <= chain_gap
+
+    removed = set()
+    stack = [k for k, s in nb.items() if is_tail(k, s)]
+    while stack:
+        k = stack.pop()
+        if k in removed:
+            continue
+        removed.add(k)
+        if cascade:                                   # the frame above may now be a tail too
+            for n in nb[k]:
+                if n not in removed:
+                    nb[n].discard(k)
+                    if is_tail(n, nb[n]):
+                        stack.append(n)
+    return sorted(removed)
+
+def prune_isolated_nodes(nodes, edges, comp_edges, OFFSETS_MAX, N_STEMS):
+
+    all_nodes = sorted([e[0] for e in comp_edges] + [e[1] for e in comp_edges])
+    deg = Counter(all_nodes)
+    isolated_first_nodes = [n for n, d in deg.items() if d == 1]
+
+    nodes_to_prune = []
+    for node in isolated_first_nodes:
+
+        if node not in nodes_to_prune:
+            nodes_to_prune.append(node)
+
+        counter = 1
+        found = None
+        while not found:
+            if nodes.index(node) + counter >= len(nodes):
+                if counter <= 5:
+                    nodes_to_prune = nodes_to_prune[:-counter]
+                found = True
+                continue
+
+            node_j = nodes[nodes.index(node)+counter]
+
+            if deg[node_j] > 2:
+                # if the node has multiple edges, check that it is not just along the branch (would still drift).
+                o = np.where(np.array([abs(e[0]-e[1]) for e in comp_edges if (e[0] == node_j) or (e[1] == node_j)]) > OFFSETS_MAX)[0]
+                if len(o) > 0:
+                    if counter <= 5:
+                        nodes_to_prune = nodes_to_prune[:-counter]
+                    found = True
+                    continue
+            
+            if node_j not in nodes_to_prune:
+                nodes_to_prune.append(node_j)
+
+            counter += 1  
+
+    prune = set(int(n) for n in nodes_to_prune)
+    print(f"Branch-Pruning {len(prune)} nodes: {sorted(prune)}")
+
+    edges = [e for e in edges if int(e[0]) not in prune and int(e[1]) not in prune]
+    comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
     
-    # Open image A
-    img_A = cv.imread(path_A, cv.IMREAD_COLOR)
-    img_A = img_A[:, :, 0].copy()
+    # --------------------------
+    seen = []
+    while True:
 
-    # Open image B
-    img_B = cv.imread(path_B, cv.IMREAD_COLOR)
-    img_B = img_B[:, :, 0].copy()
-   
-    # Histo matching B to A
-    img_A = exposure.match_histograms(img_A, img_B)
-    img_A = img_A.astype('uint8')
+        tails = tail_nodes(comp_edges, OFFSETS_MAX, cascade=False)      # only the single end nodes
+        prune = set(int(n) for n in set(tails) if n not in seen)
+        if len(prune) == 0:
+            break
+        print(f"Leaf-Pruning {len(prune)} nodes: {sorted(prune)}")
 
-    res_A = transform_and_getKP(img_A, nfeatures=nfeatures, 
-            contrastThreshold=contrastThreshold, 
-            edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
-            clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
+        edges = [e for e in edges if int(e[0]) not in prune and int(e[1]) not in prune]
+        comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
+        seen += tails
 
-    np.savez_compressed(out_dir / (Path(path_A).stem + ".npz"), pts=res_A[0], des=res_A[6], sizes=res_A[1], 
-        angles=res_A[2], responses=res_A[3], octaves=res_A[4], classes=res_A[5])
+    return edges
 
-    res_B = transform_and_getKP(img_B, nfeatures=nfeatures, 
-        contrastThreshold=contrastThreshold, 
-        edgeThreshold=edgeThreshold, sigma=sigma, nOctaveLayers=nOctaveLayers, 
-        clipLimit=clipLimit, tileGridSize=tileGridSize, scale=scale, f_full = f_full, k1 = k1)
 
-    np.savez_compressed(out_dir / (Path(path_B).stem + ".npz"), pts=res_B[0], des=res_B[6], sizes=res_B[1], 
-        angles=res_B[2], responses=res_B[3], octaves=res_B[4], classes=res_B[5])
 
-    pts_A = res_A[0]
-    des_A = res_A[6]
-    pts_B = res_B[0]
-    des_B = res_B[6]
 
-    return pts_A, des_A, pts_B, des_B
+
+
+

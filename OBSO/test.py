@@ -1,3 +1,9 @@
+
+def footprints(P, w, h):
+    c = np.array([[-w/2, -h/2, 1], [w/2, -h/2, 1], [w/2, h/2, 1], [-w/2, h/2, 1]]).T
+    return {k: (P[k] @ c)[:2].T.astype(np.float32) for k in P}
+
+
 import cv2
 import numpy as np
 from pathlib import Path

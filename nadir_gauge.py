@@ -83,14 +83,14 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS"
-    OUT_PATH = PROJECT_PATH / f"OUT"
+    IMG_PATH = IN_PATH / "IMGS_TEST"
+    OUT_PATH = PROJECT_PATH / f"OUT_TEST"
 
     if plot:
         TEMP_PATH = OUT_PATH / "TEMP"
         TEMP_PATH.mkdir(parents=True, exist_ok=True)
 
-    SCALE = 0.3
+    SCALE = 0.2
 
     data = np.load(OUT_PATH / "poses.npz")
     # Get the intrinsics

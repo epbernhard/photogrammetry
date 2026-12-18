@@ -18,8 +18,8 @@ if __name__ == "__main__":
     # ---- paths
     PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_S4"
-    OUT_PATH = PROJECT_PATH / "OUT_S4"
+    IMG_PATH = IN_PATH / "IMGS_S3"
+    OUT_PATH = PROJECT_PATH / "OUT_S3"
     OUT_MOS = OUT_PATH / "mosaic"
     OUT_MOS.mkdir(parents=True, exist_ok=True)
 

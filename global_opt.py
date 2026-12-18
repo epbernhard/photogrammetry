@@ -146,7 +146,7 @@ def plot_init(P, tree, comp_edges, arrow=150):
               angles='xy', scale_units='xy', scale=1/arrow, width=0.002, color='tab:blue', zorder=2)
 
     ax.plot(*pos[tree[0][0]], 's', mfc='none', mec='r', ms=12)   # root
-    plt.savefig(TEMP_PATH / "init.jpg", dpi = 300)
+    plt.savefig(TEMP_PATH / "init_glob_opt.jpg", dpi = 300)
 
 # ---------------------------------------------------------------- the optimisation
 def make_fun(ei, ej, XI, XJ, model, w_scale, w_persp, half_w):
@@ -337,8 +337,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_S2"
-    OUT_PATH = PROJECT_PATH / f"OUT_S2"
+    IMG_PATH = IN_PATH / "IMGS_TEST"
+    OUT_PATH = PROJECT_PATH / f"OUT_TEST"
     OUT_DIR_EDGES = (OUT_PATH / "edges")
 
     if plot:
@@ -357,13 +357,11 @@ if __name__ == "__main__":
     PREVIEW_COLOR = False     
     FINE_TUNE = False
 
-    THR_PIX = 5
+    THR_PIX = 3
     SCALE = 0.2
 
     comp, sizes, comp_id, nodes, comp_edges = get_graph(edges, N_STEMS)
     print(f"\nUsing images {stems[nodes[0]]} ... {stems[nodes[-1]]} ({len(nodes)} images, {len(comp_edges)} edges)")
-
-    pdb.set_trace()
 
     h0 = cv.imread(str(IMG_PATH / f"{stems[nodes[0]]}.JPG"), cv.IMREAD_GRAYSCALE)
     half_w = h0.shape[1] * SCALE / 2
@@ -371,7 +369,7 @@ if __name__ == "__main__":
     if not FINE_TUNE:
 
         nodes, P, res, eid, ce = solve_component(nodes, comp_edges, thr = THR_PIX, rounds=1, model="sim", 
-            w_scale = 100., f_scale = 2., max_nfev = 100, half_w = half_w)
+            w_scale = 1e4, f_scale = 2., max_nfev = 100, half_w = half_w)
         print("similarity stage:")
         med = edge_report(res, eid, ce, stems)
         model = "sim"
@@ -398,7 +396,7 @@ if __name__ == "__main__":
             v0 = np.concatenate([matrix_to_params(params_to_matrix(P[a], "sim"), "homog") for a in range(1, len(nodes))])
 
         nodes, P, res, eid, ce = solve_component(nodes, ce, model="homog", v0_params=v0, half_w = half_w, 
-            rounds=1, f_tol=1e-4, w_scale = 100., w_persp = 1000., thr = THR_PIX, f_scale = 2., max_nfev = 300)
+            rounds=1, f_tol=1e-4, w_scale = 1e4, w_persp = 1e5, thr = THR_PIX, f_scale = 2., max_nfev = 300)
 
         print("homography stage:")
         edge_report(res, eid, ce, stems)
