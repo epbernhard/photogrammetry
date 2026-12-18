@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosaic viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0e1a24; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #hud { position: fixed; left: 12px; bottom: 12px; max-width: 80vw; padding: 6px 10px; border-radius: 6px;
+         background: rgba(8, 16, 24, .75); color: #d5e6f2; font: 13px/1.4 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="info">Loading poses…</span><b id="pick"></b></div>
+<script>
+// poses.json: {w, h, path: "pyr/{d}/{stem}.jpg", images: [{stem, M: [9 numbers, row-major]}]}
+// M maps centred full-resolution pixels of the image to the mosaic frame. {d} is the downscale divisor.
+const SRC = new URLSearchParams(location.search).get('poses') || 'poses.json';
+let D = [32, 16, 8, 4, 2, 1];              // pyramid divisors, coarsest first (replaced by poses.json's "levels" when present)
+const MAX_BYTES = 600e6, MAX_LOADS = 8;
+
+const cv = document.getElementById('c'), hud = document.getElementById('hud');
+const info = document.getElementById('info'), pick = document.getElementById('pick');
+const gl = cv.getContext('webgl2', { alpha: false, antialias: false });
+if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) {
+  hud.textContent = 'This viewer needs WebGL2 with float render targets (current Chrome, Firefox, Edge or Safari 15+).';
+  throw new Error('no WebGL2 float support');
+}
+const view = { x: 0, y: 0, z: 1 };        // x, y: mosaic point at screen centre; z: CSS px per mosaic px
+let P, N = [], dirty = true, loading = 0, bytes = 0, shown = 0, lastD = 1;
+const cache = new Map(), failed = new Set(), pending = new Set();
+
+// ---- shaders: pass 1 accumulates weighted colour, pass 2 divides by the total weight (weighted average)
+const Q = new URLSearchParams(location.search);
+const CROP = parseFloat(Q.get('crop') ?? 0.04);   // fraction of each image edge to ignore (black border left by undistortion)
+const MIN_D = Q.has('mind') ? parseInt(Q.get('mind')) : 0;   // coarsest-allowed finest level, e.g. ?mind=2 never loads the full-size images (0 = use all levels)
+const STRETCH = parseFloat(Q.get('stretch') ?? 100);  // ignore ground that a photo stretches by more than this factor (oblique shots); 1.2 = strict, 4 = permissive
+const MAXA = Math.max(1.05, STRETCH * STRETCH);
+let REF = 1;                                      // typical ground area per photo pixel (straight-down reference), set in init()
+const MAX_IMGS = parseInt(Q.get('k') ?? 8);       // when zoomed in, draw at most this many photos (the ones nearest the view centre)
+const POW = parseFloat(Q.get('pow') ?? 2);        // 1 = soft average, higher = favour the centre of each image (sharper)
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, src]) => {
+    const h = gl.createShader(t); gl.shaderSource(h, src); gl.compileShader(h);
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(h));
+    gl.attachShader(p, h);
+  });
+  gl.linkProgram(p); return p;
+}
+const pAcc = prog(
+  `#version 300 es
+  layout(location=0) in vec3 a; layout(location=1) in vec2 t; out vec2 v; out float vW;
+  void main(){ v = t; vW = a.z; gl_Position = vec4(a.xy * a.z, 0., a.z); }`,
+  `#version 300 es
+  precision highp float; in vec2 v; in float vW; uniform sampler2D s; uniform float uCrop, uPow, uDet, uRef, uMaxA; out vec4 o;
+  void main(){ vec2 e = min(v, 1. - v); float d = min(e.x, e.y);
+    float r = abs(uDet) / (abs(vW) * abs(vW) * abs(vW)) / uRef;   // ground area per photo pixel here, relative to a straight-down view
+    float q = clamp((uMaxA - r) / (uMaxA - 1.), 0., 1.);          // 1 = as sharp as a nadir shot, 0 = stretched too much
+    float w = pow(smoothstep(uCrop, .5, d), uPow) * q;
+    o = vec4(texture(s, v).rgb * w, w); }`);
+const pRes = prog(
+  `#version 300 es
+  void main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0., 1.); }`,
+  `#version 300 es
+  precision highp float; uniform sampler2D acc; out vec4 o;
+  void main(){ vec4 c = texelFetch(acc, ivec2(gl_FragCoord.xy), 0);
+    o = c.a > 1e-3 ? vec4(c.rgb / c.a, 1.) : vec4(.055, .1, .14, 1.); }`);
+const uCrop = gl.getUniformLocation(pAcc, 'uCrop'), uPow = gl.getUniformLocation(pAcc, 'uPow');
+const uDet = gl.getUniformLocation(pAcc, 'uDet'), uRef = gl.getUniformLocation(pAcc, 'uRef'), uMaxA = gl.getUniformLocation(pAcc, 'uMaxA');
+const vaoI = gl.createVertexArray(), vaoQ = gl.createVertexArray(), buf = gl.createBuffer();
+gl.bindVertexArray(vaoI); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+let acc = null; const fbo = gl.createFramebuffer();
+function resizeAcc(w, h) {                          // float accumulation target, same size as the canvas
+  if (acc) gl.deleteTexture(acc);
+  acc = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, acc);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, acc, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+// ---- data
+fetch(SRC, { cache: 'no-store' }).then(r => r.json()).then(init).catch(e => {
+  hud.textContent = 'Cannot load ' + SRC + ' (' + e.message + '). Serve this folder over http, e.g. python3 -m http.server';
+});
+
+const detOf = M => M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) + M[2] * (M[3] * M[7] - M[4] * M[6]);
+function init(d) {
+  P = d;
+  if (d.levels) D = [...d.levels].sort((a, b) => b - a);
+  const hw = d.w / 2, hh = d.h / 2;
+  N = d.images.map(im => {
+    const M = im.M;
+    const c = [[-hw, -hh, 0, 0], [hw, -hh, 1, 0], [hw, hh, 1, 1], [-hw, hh, 0, 1]].map(([x, y, u, v]) => {
+      const X = M[0] * x + M[1] * y + M[2], Y = M[3] * x + M[4] * y + M[5], W = M[6] * x + M[7] * y + M[8];
+      return { x: X / W, y: Y / W, w: W, u, v };
+    });
+    const xs = c.map(p => p.x), ys = c.map(p => p.y);
+    return { stem: im.stem, c, cx: M[2] / M[8], cy: M[5] / M[8], det: detOf(M), a0: Math.abs(detOf(M)) / Math.abs(M[8]) ** 3, ok: c.every(p => p.w > 0),
+             x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  }).filter(n => n.ok);
+  { const a = N.map(n => n.a0).sort((x, y) => x - y); REF = a[a.length >> 1]; }   // median: most shots are close to straight down
+  const x0 = Math.min(...N.map(n => n.x0)), x1 = Math.max(...N.map(n => n.x1));
+  const y0 = Math.min(...N.map(n => n.y0)), y1 = Math.max(...N.map(n => n.y1));
+  view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2;
+  view.z = Math.min(cv.clientWidth / (x1 - x0), cv.clientHeight / (y1 - y0)) * 0.95;
+  view.zMin = view.z * 0.5; view.zMax = 1.5 / devicePixelRatio;     // no point zooming beyond ~1 screen pixel per photo pixel
+  dirty = true;
+}
+
+// ---- texture cache (LRU by bytes)
+function fetchTex(i, d, key) {
+  loading++; pending.add(key);
+  const im = new Image(); im.crossOrigin = 'anonymous';
+  im.onload = () => {
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+     [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]
+      .forEach(([k, v]) => gl.texParameteri(gl.TEXTURE_2D, k, v));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, im);
+    const b = im.width * im.height * 4; cache.set(key, { tex, b }); bytes += b;
+    while (bytes > MAX_BYTES) {
+      const [k, e] = cache.entries().next().value;
+      gl.deleteTexture(e.tex); bytes -= e.b; cache.delete(k);
+    }
+    loading--; pending.delete(key); dirty = true;
+  };
+  im.onerror = () => { failed.add(key); pending.delete(key); loading--; };
+  im.src = P.path.replace('{d}', d).replace('{stem}', N[i].stem);
+}
+
+function getTex(i, d) {
+  const key = i + '@' + d, e = cache.get(key);
+  if (e) { cache.delete(key); cache.set(key, e); return e.tex; }       // refresh LRU order
+  if (!failed.has(key) && !pending.has(key) && loading < MAX_LOADS) fetchTex(i, d, key);
+  let best = null, bd = 1e9;                                           // meanwhile: closest level already loaded
+  for (const m of D) { const f = cache.get(i + '@' + m); if (f) { const g = Math.abs(Math.log(m / d)); if (g < bd) { bd = g; best = f.tex; } } }
+  return best;
+}
+
+// ---- draw
+function draw() {
+  const dpr = devicePixelRatio, cw = cv.clientWidth, ch = cv.clientHeight;
+  if (!acc || cv.width !== Math.round(cw * dpr)) {
+    cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr); resizeAcc(cv.width, cv.height);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(pAcc); gl.uniform1f(uCrop, CROP); gl.uniform1f(uPow, POW); gl.uniform1f(uRef, REF); gl.uniform1f(uMaxA, MAXA);
+  gl.bindVertexArray(vaoI); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  const z = view.z, s = z * dpr;
+  const Dm = D.filter(v => v >= MIN_D);                                // levels allowed
+  let k = Dm.findIndex(v => 1 / v >= s); if (k < 0) k = Dm.length - 1;  // coarsest level that still has >= 1 px per screen px     // coarsest level that still has >= 1 px per screen px
+  const vx0 = view.x - cw / 2 / z, vx1 = view.x + cw / 2 / z, vy0 = view.y - ch / 2 / z, vy1 = view.y + ch / 2 / z;
+  const vis = [];                                                      // images that touch the view
+  N.forEach((n, i) => { if (!(n.x1 < vx0 || n.x0 > vx1 || n.y1 < vy0 || n.y0 > vy1)) vis.push(i); });
+  // when the view is small compared with one photo, the few nearest photos cover it: drawing 20+ overlapping ones only costs memory
+  if (vis.length > MAX_IMGS && vx1 - vx0 < 0.6 * P.w && vy1 - vy0 < 0.6 * P.h) {
+    const dd = i => { const n = N[i]; return Math.hypot((n.x0 + n.x1) / 2 - view.x, (n.y0 + n.y1) / 2 - view.y); };
+    vis.sort((a, b) => dd(a) - dd(b)); vis.length = MAX_IMGS;
+  }
+  // the images in view must all fit in the texture cache at once, otherwise they evict each other and reload forever:
+  // go to a coarser pyramid level until they do
+  while (k > 0 && vis.length * (P.w / Dm[k]) * (P.h / Dm[k]) * 4 > 0.7 * MAX_BYTES) k--;
+  const d = Dm[k];
+  shown = 0; lastD = d;
+  vis.forEach(i => {
+    const n = N[i];
+    const tex = getTex(i, d); if (!tex) return;
+    const V = [0, 1, 2, 0, 2, 3].flatMap(k => {
+      const p = n.c[k];
+      return [(p.x - view.x) * z / (cw / 2), -(p.y - view.y) * z / (ch / 2), p.w, p.u, p.v];
+    });
+    gl.uniform1f(uDet, n.det);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, 6); shown++;
+  });
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.disable(gl.BLEND); gl.useProgram(pRes); gl.bindVertexArray(vaoQ);
+  gl.bindTexture(gl.TEXTURE_2D, acc); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  info.textContent = `${shown} images · 1/${d} level · ${(s).toFixed(2)}× · ${(bytes / 1e6) | 0}/${(MAX_BYTES / 1e6) | 0} MB cached · v7` + (loading ? ' · loading…' : '');
+}
+(function loop() { if (dirty && N.length) { dirty = false; draw(); } requestAnimationFrame(loop); })();
+addEventListener('resize', () => dirty = true);
+
+// ---- interaction: drag to pan, wheel / double-click to zoom
+let drag = null;
+cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; cv.setPointerCapture(e.pointerId); });
+// ---- hover: name of the photo whose centre is closest to the cursor, among those that cover that point
+function inside(c, x, y) {                          // point in convex quad
+  let sgn = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) & 3], k = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    if (k !== 0) { if (sgn && (k > 0) !== (sgn > 0)) return false; sgn = k; }
+  }
+  return true;
+}
+function pickAt(px, py) {
+  const mx = view.x + (px - cv.clientWidth / 2) / view.z, my = view.y + (py - cv.clientHeight / 2) / view.z;
+  let best = null, bd = Infinity;
+  for (const n of N) {
+    if (mx < n.x0 || mx > n.x1 || my < n.y0 || my > n.y1 || !inside(n.c, mx, my)) continue;
+    const dd = (n.cx - mx) ** 2 + (n.cy - my) ** 2;
+    if (dd < bd) { bd = dd; best = n; }
+  }
+  pick.textContent = best ? ' · ' + best.stem : '';
+}
+cv.addEventListener('pointerleave', () => { pick.textContent = ''; });
+cv.addEventListener('pointermove', e => {
+  pickAt(e.clientX, e.clientY);
+  if (!drag) return;
+  view.x -= (e.clientX - drag.x) / view.z; view.y -= (e.clientY - drag.y) / view.z;
+  drag = { x: e.clientX, y: e.clientY }; dirty = true;
+});
+cv.addEventListener('pointerup', () => drag = null);
+function zoomAt(px, py, f) {
+  const cw = cv.clientWidth, ch = cv.clientHeight;
+  const mx = view.x + (px - cw / 2) / view.z, my = view.y + (py - ch / 2) / view.z;   // keep the point under the cursor fixed
+  view.z = Math.min(view.zMax, Math.max(view.zMin, view.z * f));
+  view.x = mx - (px - cw / 2) / view.z; view.y = my - (py - ch / 2) / view.z; dirty = true; pickAt(px, py);
+}
+cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+cv.addEventListener('dblclick', e => zoomAt(e.clientX, e.clientY, 2));
+</script>
+</body>
+</html>
