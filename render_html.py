@@ -22,8 +22,8 @@ if __name__ == "__main__":
     # ---- paths
     PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_TEST"
-    OUT_PATH = PROJECT_PATH / "OUT_TEST"
+    IMG_PATH = IN_PATH / "IMGS_S1"
+    OUT_PATH = PROJECT_PATH / "OUT_S1"
     OUT_MOS = OUT_PATH / "mosaic"
     OUT_PYR = OUT_MOS / "pyr"
     OUT_PYR.mkdir(parents=True, exist_ok=True)

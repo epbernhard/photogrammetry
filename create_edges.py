@@ -309,10 +309,6 @@ if __name__ == "__main__":
                         if N_ATTEMPT_j > N_CONNECTION_MAX:
                             break
 
-                        if j < i :
-                            print("PB d'ordre dans le matching par composantes.")
-                            pdb.set_trace()
-
                         if key(i, j) in done: continue
 
                         candidates.append(key(i, j))

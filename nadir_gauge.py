@@ -83,8 +83,8 @@ if __name__ == "__main__":
     # PATH
     PROJECT_PATH = PROJECT_PATH = Path(__file__).resolve().parent
     IN_PATH = PROJECT_PATH / "IN"
-    IMG_PATH = IN_PATH / "IMGS_TEST"
-    OUT_PATH = PROJECT_PATH / f"OUT_TEST"
+    IMG_PATH = IN_PATH / "IMGS_S1"
+    OUT_PATH = PROJECT_PATH / f"OUT_S1"
 
     if plot:
         TEMP_PATH = OUT_PATH / "TEMP"
